@@ -12,7 +12,8 @@ a section below:
 1. The client side should be a `build-hook`, not machines entries with
    a ProxyCommand.
 2. Two sides have to meet on the relay first and go direct after.
-3. A tab must not get its inputs through a public relay.
+3. Whoever builds fetches the inputs from a cache, and the client sends
+   only what no cache has. With that, a relay of our own is not needed.
 
 ## Spike (a): a build through two NATs
 
@@ -37,7 +38,39 @@ cache.nixos.org. These are single runs.
 
 The times for 40 MB include connecting and a small build. Both relayed
 runs come to 125 kB/s, which is 1 Mbit/s to the digit. That looks like
-a limit set on the relay. n0's documentation was not checked for it.
+a limit set on the relay. [n0's documentation][limits] confirms there is
+one for each connection, does not give the figure, and calls the public
+relays fit for development and hobby use.
+
+[limits]: https://docs.iroh.computer/relays/rate-limiting
+
+### Workers fetch their own inputs
+
+Measured on 2026-12-16, one run each, a salted `hello` on Leviathan. An
+empty store is a new volume. "Sent" is everything the laptop's network
+interface sent meanwhile.
+
+| path   | worker's store | inputs from         | time  | sent   |
+| ------ | -------------- | ------------------- | ----- | ------ |
+| direct | empty          | the worker's caches | 25 s  | < 1 MB |
+| direct | empty          | the laptop          | 116 s | 405 MB |
+| relay  | empty          | the worker's caches | 62 s  | 2 MB   |
+| relay  | filled         | the worker's caches | 22 s  | < 1 MB |
+
+The setting is `builders-use-substitutes`, which Nix has off by default
+and this laptop has on. The hook now turns it on for its worker. Even a
+pair that never gets a direct path can then use the public relay, as
+long as the inputs are in a cache.
+
+Two more things worked through the same tunnel:
+
+- **A remote store.** `nix build --eval-store auto --store` with the
+  tunnel's address built `hello` in 22 s and sent 3 MB. The laptop
+  fetches no inputs and keeps no output. One worker does the whole
+  graph.
+- **A result the worker already had.** Asked for that same derivation
+  through the hook, the worker returned the output in 9 s and did not
+  build.
 
 ### The dialer must not send first
 
@@ -110,8 +143,10 @@ What the hook costs:
 Stock nix-daemon on the laptop, building on `nix-daemon --stdio` in a
 headless Chromium under tabc.
 
-- The guest is **aarch64**, on every host. A tab can never take an
-  x86_64-linux build.
+- tabc's guest is **aarch64**, on every host. trynix has a second engine,
+  QEMU compiled to WebAssembly, whose guest is x86_64. By trynix's own
+  measurements a Python loop takes 28.8 s there and 8.7 s on unkernel. No
+  build was tried on it. Its machine has 512 MB and no network device.
 - It has 2 CPUs unless told otherwise, and at most 16.
 
 | build                                                 | time     |
@@ -138,8 +173,12 @@ its store on that disk yet. That is the first thing to try in
 milestone 5.
 
 **Inputs.** What `hello` needs to build is 438 MB, which would take 58
-minutes at the public relay's 125 kB/s. A tab has to get what
-cache.nixos.org has from there, and the rest through a relay of our own.
+minutes at the public relay's 125 kB/s. A tab does not have to use the
+relay for them: cache.nixos.org allows requests from any page, and
+trynix already fetches closures from there inside the page, at 10 to
+17 MB/s in its own measurements. The relay is left with derivations,
+inputs no cache has, and outputs. Nix in a tab has not been connected to
+such a fetch yet.
 
 ## external-builders
 
