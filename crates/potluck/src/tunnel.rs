@@ -19,6 +19,11 @@ use tokio::{
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a kept connection has to show that it still works. A slow
+/// one is replaced for new builds, and those under way on it go on.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+const ANSWER_POLL: Duration = Duration::from_millis(5);
+
 /// A direct path is found within a few seconds, or not at all.
 const PUNCH_TIME: Duration = Duration::from_secs(5);
 
@@ -72,6 +77,9 @@ impl Dialer {
             .await
             .get(&placement.worker)?
             .clone();
+        if !answers(&connection).await {
+            return None;
+        }
         connection.open_bi().await.ok()
     }
 
@@ -94,6 +102,23 @@ impl Dialer {
         tokio::spawn(report(connection.clone(), placement.name.clone()));
         Ok(connection)
     }
+}
+
+/// Whether the far side is still there. A worker that was restarted says
+/// no goodbye, and QUIC takes half a minute to notice. The datagram is for
+/// nobody, but QUIC acknowledges every one that arrives.
+async fn answers(connection: &Connection) -> bool {
+    let before = connection.stats().frame_rx.acks;
+    if connection.send_datagram(vec![0].into()).is_err() {
+        return false;
+    }
+
+    let acknowledged = async {
+        while connection.stats().frame_rx.acks == before {
+            time::sleep(ANSWER_POLL).await;
+        }
+    };
+    time::timeout(ANSWER_TIMEOUT, acknowledged).await.is_ok()
 }
 
 /// Say which way the bytes go, once hole punching has had its time.

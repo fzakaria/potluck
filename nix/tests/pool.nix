@@ -108,6 +108,12 @@ pkgs.testers.runNixOSTest {
         bob.fail("potluck test >/tmp/test 2>&1")
         bob.succeed("grep 'no other machine' /tmp/test")
 
+    with subtest("a restarted worker gets the next build at once"):
+        # Alice still has her connection to the worker from before.
+        bob.succeed("systemctl restart potluck")
+        bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs'", timeout=60)
+        alice.succeed("timeout 10 potluck test")
+
     with subtest("somebody outside trusted-users builds with the pool too"):
         alice.fail("nix config show trusted-users --extra-experimental-features nix-command | grep -w ann")
         alice.succeed("su - ann -c 'nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name untrusted'")
