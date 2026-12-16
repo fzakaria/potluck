@@ -62,6 +62,29 @@
         };
 
         tabc = tabc.packages.${system}.tabc;
+
+        # the relay both sides of the VM test meet on
+        iroh-relay = import ./nix/iroh-relay.nix { inherit pkgs; };
+      };
+
+      # `nix run .#reload`: does a tab's store survive a reload?
+      apps.${system}.reload = {
+        type = "app";
+        program = "${pkgs.writeShellScript "potluck-reload" ''
+          exec ${pkgs.python3}/bin/python3 ${./spikes/tab/reload}/serve.py \
+            ${./spikes/tab/reload} ${tabc.packages.${system}.share}/unkernel ${pkgs.chromium}/bin/chromium
+        ''}";
+      };
+
+      checks.${system} = {
+        inherit (self.packages.${system}) tunnel;
+
+        # milestone 0: two machines behind two NATs, and a build between
+        # them through the root-owned nix-daemon
+        tunnel-vm = import ./nix/tests/tunnel.nix {
+          inherit pkgs;
+          inherit (self.packages.${system}) tunnel worker-image iroh-relay;
+        };
       };
     };
 }

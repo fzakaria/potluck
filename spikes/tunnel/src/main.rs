@@ -71,7 +71,7 @@ pub struct Network {
     /// Use this relay, and no address lookup. The default is n0's relays.
     #[arg(long, env = "POTLUCK_RELAY")]
     relay: Option<RelayUrl>,
-    #[arg(long, value_enum, default_value_t = Paths::Any)]
+    #[arg(long, env = "POTLUCK_PATHS", value_enum, default_value_t = Paths::Any)]
     paths: Paths,
 }
 
