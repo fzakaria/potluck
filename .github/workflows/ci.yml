@@ -52,13 +52,17 @@ jobs:
       - name: Tests
         run: nix flake check -L
 
-      # The ones people download, which the checks need only in part.
-      - name: Packages
-        run: nix build .#potluck .#potluck-server .#site .#deploy --no-link -L
-
-  # For people with an ARM machine, natively.
-  arm:
-    runs-on: ubuntu-24.04-arm
+  # What people download, built at once so that the cache has it before
+  # the tests are over.
+  packages:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            packages: .#potluck .#potluck-server .#site .#deploy
+          - runner: ubuntu-24.04-arm
+            packages: .#potluck
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -72,4 +76,4 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           skipPush: ${{ secrets.CACHIX_AUTH_TOKEN == '' }}
       - name: Build
-        run: nix build .#packages.aarch64-linux.potluck --no-link -L
+        run: nix build ${{ matrix.packages }} --no-link -L
