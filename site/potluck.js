@@ -9,7 +9,7 @@ import {
   html,
   lastPart,
   live,
-  RUN,
+  install,
   seat,
   UNAUTHORIZED,
 } from "./common.js";
@@ -232,7 +232,8 @@ makeCode.addEventListener("click", async () => {
   const { code } = await api("code", {});
   $("bring").replaceChildren(
     html("p", { class: "small" }, "Run this on the machine. The code works once, for ten minutes."),
-    command(`${RUN} join ${location.origin}/code/${code}`),
+    command(`potluck join ${location.origin}/code/${code}`),
+    install(),
   );
 });
 $("bring").append(makeCode);

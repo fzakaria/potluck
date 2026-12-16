@@ -334,6 +334,11 @@ impl Here {
         } else {
             println!("You are {member}. The potluck's page: {server}/p/{potluck}");
         }
+        // With a service the rest is the configuration's business.
+        if Path::new(SYSTEM_DIRECTORY).exists() {
+            println!("Nix asks the pool from now on. Sign a browser in with: potluck open");
+            return Ok(());
+        }
         println!("Sign a browser in:    potluck open");
         println!("Build with the pool:  potluck build nixpkgs#hello");
         println!("Lend this machine:    potluck worker");

@@ -108,7 +108,15 @@ export function command(text) {
 }
 const COPIED_MS = 1500;
 
-export const RUN = "nix run github:fzakaria/potluck --";
+/** Where somebody without the program learns how to get it. */
+export const install = () =>
+  html(
+    "p",
+    { class: "small" },
+    "No potluck command there yet? ",
+    html("a", { href: "https://github.com/fzakaria/potluck#getting-started" }, "Getting started"),
+    " has it.",
+  );
 
 // --- Words -----------------------------------------------------------
 

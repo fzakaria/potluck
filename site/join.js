@@ -1,4 +1,4 @@
-import { $, api, command, lastPart, onSubmit, RUN } from "./common.js";
+import { $, api, command, lastPart, onSubmit, install } from "./common.js";
 
 const invite = lastPart();
 
@@ -16,7 +16,7 @@ try {
   }
   $("join").hidden = false;
   $("terminal").hidden = false;
-  $("command").append(command(`${RUN} join ${location.href}`));
+  $("command").append(command(`potluck join ${location.href}`), install());
 } catch (error) {
   $("title").textContent = "This invite does not work";
   $("about").textContent = `${error.message}.`;

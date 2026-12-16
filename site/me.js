@@ -1,4 +1,15 @@
-import { $, ago, api, command, cpuTime, credit, html, live, RUN, UNAUTHORIZED } from "./common.js";
+import {
+  $,
+  ago,
+  api,
+  command,
+  cpuTime,
+  credit,
+  html,
+  live,
+  install,
+  UNAUTHORIZED,
+} from "./common.js";
 
 const MIB_PER_GIB = 1024;
 
@@ -96,7 +107,8 @@ $("make-code").addEventListener("click", async () => {
     html("p", { class: "small" }, "Or open the link in the other browser:"),
     command(link),
     html("p", { class: "small" }, "On a machine, run:"),
-    command(`${RUN} join ${link}`),
+    command(`potluck join ${link}`),
+    install(),
   );
 });
 
@@ -109,5 +121,5 @@ try {
     throw error;
   }
   $("stranger").hidden = false;
-  $("open-command").append(command(`${RUN} open`));
+  $("open-command").append(command("potluck open"));
 }
