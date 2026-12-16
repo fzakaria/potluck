@@ -9,10 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="#use">Use</a> ·
-  <a href="#lend-a-machine">Lend a machine</a> ·
-  <a href="#build-without-nixos">Without NixOS</a> ·
-  <a href="#nixos">NixOS</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="docs/non-nixos.md">What about non-NixOS?</a> ·
   <a href="https://potluck.exe.xyz/how">How it works</a> ·
   <a href="docs/design.md">Design</a>
 </p>
@@ -29,150 +27,91 @@ credit moves your own builds up the queue.
 member's machine built for you, and a member whose builds you take can
 put any path into your Nix store.
 
-## Use
+## Getting started
 
-Start a potluck at <https://potluck.exe.xyz>, or on a machine:
+These steps are for NixOS. [What about non-NixOS?](docs/non-nixos.md)
 
-```console
-$ nix run github:fzakaria/potluck -- create "Sunday builders" --server https://potluck.exe.xyz
-$ nix run github:fzakaria/potluck -- join https://potluck.exe.xyz/join/sunday-builders-...
-$ nix run github:fzakaria/potluck -- build nixpkgs#hello
-```
+1. Add potluck to your flake and switch:
 
-`create` prints the invite to send to the others. `build` is
-`nix build` with the pool behind it, and needs nothing installed or
-configured. There are [other ways to build](#build-without-nixos), and a
-[module for NixOS](#nixos).
+   ```nix
+   {
+     inputs.potluck.url = "github:fzakaria/potluck";
+
+     outputs = { nixpkgs, potluck, ... }: {
+       nixosConfigurations.my-machine = nixpkgs.lib.nixosSystem {
+         modules = [
+           ./configuration.nix
+           potluck.nixosModules.default
+           {
+             services.potluck = {
+               enable = true;
+
+               # Leave this out to send builds and take none.
+               lend = {
+                 enable = true;
+                 cpus = 4;
+                 memory = "8G";
+               };
+             };
+           }
+         ];
+       };
+     };
+   }
+   ```
+
+2. Start a potluck at <https://potluck.exe.xyz>, or open the invite
+   somebody sent you.
+
+3. Make the machine yours. Press "Make a code" on
+   [your page](https://potluck.exe.xyz/me) and run what it shows:
+
+   ```console
+   $ sudo potluck join https://potluck.exe.xyz/code/...
+   ```
+
+4. Build as you always do:
+
+   ```console
+   $ nix build nixpkgs#hello
+   ```
 
 What your machine has no room for goes to the pool. `--max-jobs 0` sends
 everything out.
 
-### Add your other machines
+What you lend is a limit for all builds together, held by systemd. The
+builds run through the machine's own Nix, in its own store.
 
-An invite makes a new member. To add a machine to the member you already
-are, take a link from your page ("Make a code") or from `potluck open`,
-and give it to `join`:
+### Commands
 
-```console
-$ nix run github:fzakaria/potluck -- join https://potluck.exe.xyz/code/...
-```
+| command                 | what it does                                                  |
+| ----------------------- | ------------------------------------------------------------- |
+| `potluck join <link>`   | Join with an invite, or add this machine to the ones you have |
+| `potluck open`          | Print a link that makes a browser or another machine yours    |
+| `potluck invite`        | Print the invites of your potlucks                            |
+| `potluck status`        | Show your machines, your potlucks and your credit             |
+| `potluck create <name>` | Start a potluck from the terminal                             |
 
-Both machines then share one credit. A phone signs in by scanning the QR
-code next to the link.
+`create` also wants `--server https://potluck.exe.xyz`.
 
-## Lend a machine
+`join` and `create` need `sudo` on NixOS, because the key belongs to the
+service. The others work for anybody in `wheel`.
 
-```console
-$ nix run github:fzakaria/potluck -- worker --cpus 4 --memory 8G
-```
+`join` takes two kinds of link. An invite (`/join/...`) makes you a new
+member. A code (`/code/...`) adds a machine or a browser to the member
+you already are, so that all of them share one credit. A phone signs in
+by scanning the QR code next to the link.
 
-It asks sudo for root. Builds run through this machine's own Nix, in its
-own store. systemd holds all of them together to the limits.
+### Your own coordinator
 
-## Build without NixOS
-
-Nix decides where a build goes by asking a program, its `build-hook`.
-Potluck is such a program. Any Nix on Linux will do, and the options
-below differ only in who starts what. The first two need you to be in
-`trusted-users`, since Nix lets nobody else choose the hook.
-
-```console
-$ nix profile install github:fzakaria/potluck
-$ potluck join <link>
-```
-
-**For one command.** `potluck build` starts what it needs, runs
-`nix build` with your arguments, and stops again:
-
-```console
-$ potluck build nixpkgs#hello
-```
-
-**With plain nix build, and no configuration.** Keep the daemon running
-in one terminal. It holds the connections open, because Nix starts the
-hook afresh for every build:
-
-```console
-$ potluck --socket /tmp/potluck.sock daemon
-```
-
-and name the hook in the other:
-
-```console
-$ nix build nixpkgs#hello \
-    --option build-hook "$(which potluck) --socket /tmp/potluck.sock hook"
-```
-
-The same option works for `nix develop`, `nix-build` and the rest.
-
-**For every command and every user.** Install potluck for the whole
-machine and run the daemon as a service:
-
-```console
-$ sudo nix profile install --profile /nix/var/nix/profiles/default github:fzakaria/potluck
-```
-
-```ini
-# /etc/systemd/system/potluck.service
-[Unit]
-Description=Build with the machines of a potluck
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-ExecStart=/nix/var/nix/profiles/default/bin/potluck daemon --group sudo
-Environment=PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/bin
-StateDirectory=potluck
-RuntimeDirectory=potluck
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```ini
-# /etc/nix/nix.conf
-build-hook = /nix/var/nix/profiles/default/bin/potluck hook
-```
-
-```console
-$ sudo systemctl daemon-reload
-$ sudo systemctl enable --now potluck
-$ sudo systemctl restart nix-daemon
-$ sudo /nix/var/nix/profiles/default/bin/potluck join <link>
-```
-
-The service has a key of its own, so it joins once more. Use a link from
-`potluck open` for that, and the machine stays yours. With
-`daemon --lend --cpus 4 --jobs 1` and `CPUQuota=400%` in the unit it
-takes builds as well.
-
-`--builders` and `/etc/nix/machines` keep working, and those machines
-are asked before the pool. The pool itself cannot go there: that list is
-fixed, and the pool changes with who is online and whose turn it is.
-
-## NixOS
+`nixosModules.server` runs one, behind a proxy that has the certificate:
 
 ```nix
-{
-  inputs.potluck.url = "github:fzakaria/potluck";
-
-  # in the modules of a machine
-  imports = [ inputs.potluck.nixosModules.default ];
-  services.potluck = {
-    enable = true;
-    lend = {
-      enable = true;
-      cpus = 4;
-      memory = "8G";
-    };
-  };
-}
+services.potluck-server = {
+  enable = true;
+  url = "https://potluck.example";
+};
 ```
-
-After the switch, run `sudo potluck join <invite>` once. Every `nix`
-command then uses the pool. `nixosModules.server` is the coordinator,
-for running your own.
 
 ## Hacking
 
