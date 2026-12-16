@@ -1152,16 +1152,16 @@ td:first-child {
   .pair.even,
   .wiring,
   .prose,
+  .three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .largest li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .few-pots {
     grid-row: 2;
-  }
-
-  .three {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .pots,
