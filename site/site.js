@@ -30,7 +30,11 @@ const POT = { least: 44, perDoubling: 13, height: 0.62 };
 
 // However narrow the column, a pot stands on the cloth: its picture is
 // shrunk toward the bottom.
-const STAND = { viewBox: "0 0 170 154", preserveAspectRatio: "xMidYMax meet", "aria-hidden": "true" };
+const STAND = {
+  viewBox: "0 0 170 154",
+  preserveAspectRatio: "xMidYMax meet",
+  "aria-hidden": "true",
+};
 
 function steam(x, y) {
   const wisps = [-12, 0, 12].map((offset) =>

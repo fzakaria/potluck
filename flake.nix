@@ -80,7 +80,7 @@
       };
 
       checks.${system} = {
-        inherit (self.packages.${system}) tunnel;
+        inherit (self.packages.${system}) tunnel site;
 
         # milestone 0: two machines behind two NATs, and a build between
         # them through the root-owned nix-daemon
@@ -88,6 +88,17 @@
           inherit pkgs;
           inherit (self.packages.${system}) tunnel worker-image iroh-relay;
         };
+      };
+
+      formatter.${system} = import ./nix/formatter.nix { inherit pkgs; };
+
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [
+          pkgs.cargo
+          pkgs.clippy
+          pkgs.rustc
+          pkgs.rustfmt
+        ];
       };
     };
 }

@@ -1,0 +1,43 @@
+# Formatting first, then `nix flake check`, which runs everything the
+# flake defines:
+#
+#   checks.tunnel     the Rust tests, as the package builds
+#   checks.tunnel-vm  two machines behind two NATs build for each other
+#   checks.site       the mock-up of the live page still builds
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # The VM test wants /dev/kvm, which the runner has but keeps to root.
+      - name: Let the build users at /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test benchmark big-parallel kvm
+
+      - name: Formatting
+        run: nix fmt -- --ci
+
+      - name: Tests
+        run: nix flake check -L
