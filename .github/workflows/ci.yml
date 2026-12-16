@@ -1,9 +1,10 @@
 # Formatting first, then `nix flake check`, which runs everything the
 # flake defines:
 #
-#   checks.tunnel     the Rust tests, as the package builds
-#   checks.tunnel-vm  two machines behind two NATs build for each other
-#   checks.site       the mock-up of the live page still builds
+#   checks.potluck, potluck-server  the Rust tests, as the packages build
+#   checks.site       the pages and what a lent tab downloads build
+#   checks.pool-vm    two machines behind two NATs build for each other
+#   checks.credit-vm  who goes first when machines are short
 name: ci
 
 on:
