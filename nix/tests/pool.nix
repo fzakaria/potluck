@@ -99,8 +99,8 @@ pkgs.testers.runNixOSTest {
         public.wait_until_succeeds(f"{zoe} 'potluck status' | grep 'lends 1 CPUs'", timeout=60)
         public.succeed("systemctl show 'run-*.scope' -p MemoryMax | grep 524288000")
         public.succeed("pkill -f 'potluck worker'")
-        # The question itself comes from the machine, so it is online.
-        public.wait_until_succeeds(f"{zoe} 'potluck status' | grep 'online, lends nothing'", timeout=60)
+        # The question comes from the machine too, and does not count.
+        public.wait_until_succeeds(f"{zoe} 'potluck status' | grep ': offline'", timeout=60)
 
     with subtest("without the module, potluck build needs nothing running"):
         relay = "POTLUCK_RELAY=${network.relayUrl}"
