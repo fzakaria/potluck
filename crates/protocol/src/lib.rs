@@ -31,6 +31,18 @@ pub fn challenge_text(nonce: &str) -> Vec<u8> {
     format!("potluck challenge {nonce}").into_bytes()
 }
 
+/// What a connection is for. A machine has one key, so a command typed on a
+/// machine that also runs a worker says hello with the worker's key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Visit {
+    /// The machine itself, online for as long as the connection lasts.
+    #[default]
+    Stay,
+    /// A command with a question, which says nothing about the machine.
+    Ask,
+}
+
 /// From a machine to the coordinator.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -41,6 +53,8 @@ pub enum ToCoordinator {
         signature: Signature,
         /// What people call the machine.
         name: String,
+        #[serde(default)]
+        visit: Visit,
     },
     /// A question. The answer carries the same number.
     Ask { id: u64, question: Question },

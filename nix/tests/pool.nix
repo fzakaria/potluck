@@ -64,6 +64,10 @@ pkgs.testers.runNixOSTest {
         alice.wait_until_succeeds("potluck status | grep 'alice: online'")
         bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs, 1 builds at once'")
 
+    with subtest("a question asked without the service leaves the worker online"):
+        bob.succeed("potluck --socket /tmp/none status | grep 'lends 1 CPUs'")
+        bob.succeed("potluck status | grep 'lends 1 CPUs'")
+
     with subtest("a second machine joins as alice, and not as somebody new"):
         link = alice.succeed("potluck open").strip()
         second = "potluck --state /tmp/second --socket /tmp/none"

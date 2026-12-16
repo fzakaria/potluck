@@ -6,7 +6,7 @@ use std::{collections::HashMap, time::Duration};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, Stream, StreamExt};
 use potluck_protocol::{
-    Answer, Question, SOCKET_PATH, SecretKey, ToCoordinator, ToMachine, challenge_text,
+    Answer, Question, SOCKET_PATH, SecretKey, ToCoordinator, ToMachine, Visit, challenge_text,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -66,7 +66,7 @@ impl Coordinator {
             let mut retry = FIRST_RETRY;
             loop {
                 let started = time::Instant::now();
-                match session(&account, &events, &mut asked, &mut said).await {
+                match session(&account, Visit::Stay, &events, &mut asked, &mut said).await {
                     Ok(Ended::NobodyAsks) => return,
                     Err(error) => eprintln!(
                         "no connection to {}: {}. Trying again.",
@@ -117,6 +117,7 @@ enum Ended {
 
 async fn session(
     account: &Account,
+    visit: Visit,
     events: &mpsc::UnboundedSender<Event>,
     asked: &mut mpsc::Receiver<Asked>,
     said: &mut mpsc::UnboundedReceiver<ToCoordinator>,
@@ -135,6 +136,7 @@ async fn session(
         key: account.key.public(),
         signature: account.key.sign(&challenge_text(&nonce)),
         name: account.name.clone(),
+        visit,
     };
     socket.send(text(&hello)?).await?;
     let ToMachine::Welcome { .. } = receive(&mut socket).await? else {
@@ -243,7 +245,7 @@ pub async fn ask_once(account: Account, question: Question) -> Result<Answer> {
     let exchange = async {
         tokio::select! {
             answer = answer => answer.context("the coordinator does not answer"),
-            ended = session(&account, &events, &mut asked, &mut said) => match ended {
+            ended = session(&account, Visit::Ask, &events, &mut asked, &mut said) => match ended {
                 Ok(Ended::NobodyAsks) => bail!("the coordinator does not answer"),
                 Err(error) => Err(error),
             },

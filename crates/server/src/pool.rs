@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use anyhow::{Context, Result, bail, ensure};
 use potluck_protocol::{
     Answer, Build, EndpointId, Invite, JobId, MachineStatus, Offer, Placement, PotluckStatus,
-    Question, Status, ToMachine,
+    Question, Status, ToMachine, Visit,
 };
 use rand::Rng;
 use tokio::sync::{mpsc::UnboundedSender, watch};
@@ -132,20 +132,25 @@ impl Pool {
 
     // Machines come and go.
 
-    /// A machine proved its key. Gives the number of this connection, and
-    /// the member's name if the machine is somebody's.
+    /// A machine proved its key. Gives the number of this connection if the
+    /// machine stays, and the member's name if the machine is somebody's.
     pub fn connect(
         &mut self,
         key: EndpointId,
         name: &str,
+        visit: Visit,
         sender: UnboundedSender<ToMachine>,
         now: Time,
-    ) -> Result<(u64, Option<String>)> {
+    ) -> Result<(Option<u64>, Option<String>)> {
         self.store.saw_machine(key, &tidy(name)?, now)?;
         let member = match self.store.machine(key)? {
             Some(machine) => Some(self.store.member_name(machine.member)?),
             None => None,
         };
+
+        if visit == Visit::Ask {
+            return Ok((None, member));
+        }
 
         self.connections += 1;
         self.online.insert(
@@ -159,7 +164,7 @@ impl Pool {
             },
         );
         self.change();
-        Ok((self.connections, member))
+        Ok((Some(self.connections), member))
     }
 
     /// Anything from a machine is a sign of life. Pages are not told, as
@@ -824,9 +829,9 @@ mod tests {
             let mut pool = Pool::new(Store::in_memory(), 0).unwrap();
             let (ada_sender, ada) = unbounded_channel();
             let (ben_sender, ben) = unbounded_channel();
-            pool.connect(key(ADA), "ada's desktop", ada_sender, 0)
+            pool.connect(key(ADA), "ada's desktop", Visit::Stay, ada_sender, 0)
                 .unwrap();
-            pool.connect(key(BEN), "ben's laptop", ben_sender, 0)
+            pool.connect(key(BEN), "ben's laptop", Visit::Stay, ben_sender, 0)
                 .unwrap();
 
             let create = Question::Create {
@@ -950,7 +955,7 @@ mod tests {
         for machine in [ADA, BEN] {
             let (sender, _) = unbounded_channel();
             club.pool
-                .connect(key(machine), "machine", sender, 2)
+                .connect(key(machine), "machine", Visit::Stay, sender, 2)
                 .unwrap();
         }
         club.pool.offer(key(ADA), offer(1, &[job]), 2).unwrap();
@@ -1047,5 +1052,26 @@ mod tests {
 
         let online = &club.pool.online[&key(ADA)];
         assert_eq!((online.since, online.heard), (0, 30));
+    }
+
+    // A command typed next to a running worker uses the worker's key. The
+    // worker stays online with its offer, during the command and after it.
+    #[test]
+    fn a_question_leaves_the_worker_online() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let worker = club.pool.online[&key(ADA)].connection;
+
+        let (sender, _answers) = unbounded_channel();
+        let (asking, member) = club
+            .pool
+            .connect(key(ADA), "ada's desktop", Visit::Ask, sender, 5)
+            .unwrap();
+
+        assert_eq!(asking, None);
+        assert_eq!(member.as_deref(), Some("ada"));
+        let online = &club.pool.online[&key(ADA)];
+        assert_eq!(online.connection, worker);
+        assert!(online.offer.is_some());
     }
 }
