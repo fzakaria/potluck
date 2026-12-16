@@ -6,6 +6,7 @@ import {
   cpuTime,
   credit,
   enamel,
+  gigabytes,
   html,
   lastPart,
   live,
@@ -138,6 +139,58 @@ function awards(members) {
 
 let drawnBoard = "";
 
+// --- One machine -----------------------------------------------------
+
+/** How often to ask again while a machine's details are open. */
+const DETAILS_MS = 5000;
+
+let shown;
+
+function drawMachine(machine) {
+  if (!machine) {
+    $("machine").close();
+    return;
+  }
+
+  const { offer, building } = machine;
+  const heard = machine.heard_ago < 1 ? "just now" : `${machine.heard_ago} s ago`;
+  const facts = [
+    ["Owner", machine.owner],
+    ["Heartbeat", html("span", {}, html("i", { class: "light on" }), ` answered ${heard}`)],
+    ["Connected", ago(Date.now() / 1000 - machine.since)],
+    ["Building", building.length > 0 ? building.join(", ") : machine.paused ? "paused" : "nothing"],
+    ["Builds at once", `${building.length} of ${offer.slots} taken`],
+    ["CPU", `${offer.cpus} cores, each ${offer.speed.toFixed(1)} times the reference machine's`],
+    ["Memory", gigabytes(offer.memory_mib)],
+    ["Systems", offer.systems.join(", ")],
+    ["Features", offer.features.join(", ") || "none"],
+  ];
+  $("machine-name").textContent = machine.name;
+  $("machine-facts").replaceChildren(
+    ...facts.flatMap(([name, value]) => [html("dt", {}, name), html("dd", {}, value)]),
+  );
+}
+
+async function refreshMachine() {
+  const { machines } = await api(path);
+  drawMachine(machines.find(({ key }) => key === shown));
+}
+
+async function showMachine(key) {
+  shown = key;
+  await refreshMachine();
+  $("machine").showModal();
+}
+
+$("machine-close").addEventListener("click", () => $("machine").close());
+// A click beside the window is a click on the dialog itself.
+$("machine").addEventListener("click", ({ target }) => {
+  if (target === $("machine")) {
+    $("machine").close();
+  }
+});
+setInterval(() => $("machine").open && refreshMachine().catch(console.warn), DETAILS_MS);
+
 async function draw() {
   const pool = await api(path);
   const colours = new Map(pool.members.map(({ name }, index) => [name, enamel(index)]));
@@ -154,10 +207,10 @@ async function draw() {
     count === 0
       ? "The table is set and nobody has brought a machine yet."
       : `${count} machine${count > 1 ? "s" : ""} and ${cpus} cores from ${new Set(pool.machines.map(({ owner }) => owner)).size} of ${pool.members.length} members.`;
-  $("key").hidden = count === 0;
+  $("pots").classList.toggle("managed", pool.admin);
   $("pots").replaceChildren(
     ...pool.machines.map((machine) => {
-      const place = seat(machine, colourOf(machine.owner));
+      const place = seat(machine, colourOf(machine.owner), () => showMachine(machine.key));
       if (pool.admin && !machine.yours) {
         place.append(sure("Send away", () => api(`${path}/remove-machine`, { key: machine.key })));
       }
@@ -248,5 +301,4 @@ try {
       ? "This browser is not signed in. Open the invite you were sent, or run `potluck open` on one of your machines."
       : `${error.message}.`;
   document.querySelectorAll("main > section:not(.table)").forEach((section) => section.remove());
-  $("key").hidden = true;
 }

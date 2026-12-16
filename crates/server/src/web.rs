@@ -266,7 +266,11 @@ struct MachineView {
     yours: bool,
     online: bool,
     paused: bool,
+    /// When the machine last left or came.
     seen: i64,
+    /// While online: since when, and how many seconds ago it last answered.
+    since: Option<i64>,
+    heard_ago: Option<i64>,
     offer: Option<Offer>,
     /// The builds under way there.
     building: Vec<String>,
@@ -324,6 +328,8 @@ fn machines(pool: &Pool, owner: MemberId, visitor: MemberId) -> anyhow::Result<V
             online: online.is_some(),
             paused: machine.paused,
             seen: machine.seen,
+            since: online.map(|online| online.since),
+            heard_ago: online.map(|online| crate::now() - online.heard),
             offer: online.and_then(|online| online.offer.clone()),
             building,
         });

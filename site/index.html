@@ -16,7 +16,10 @@
     <main>
       <header class="brand">
         <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
-        <span class="pool" id="where"><a href="/me">Your machines</a></span>
+        <nav class="pool">
+          <a href="/how">How does it work?</a>
+          <span id="where"><a href="/me">Your machines</a></span>
+        </nav>
       </header>
 
       <section class="table">
@@ -26,7 +29,6 @@
             A potluck pools a few friends' computers into one Nix remote builder. Yours helps while
             it is idle, and the more it helps, the sooner your own builds get a turn.
           </p>
-          <p class="more"><a href="/how">How does it work?</a></p>
         </div>
         <ul class="pots" id="pots" aria-label="An example of a potluck's machines"></ul>
       </section>

@@ -72,6 +72,7 @@ async fn serve(app: App, mut socket: WebSocket) -> Result<()> {
             let Some(Ok(message)) = message else {
                 return Ok(());
             };
+            app.pool().heard(key, connection, now());
             let Message::Text(text) = message else {
                 continue;
             };

@@ -1,4 +1,5 @@
 import {
+  gigabytes,
   $,
   ago,
   api,
@@ -11,11 +12,9 @@ import {
   UNAUTHORIZED,
 } from "./common.js";
 
-const MIB_PER_GIB = 1024;
-
 function machineRow(machine) {
   const { key, name, offer, online, paused, building, seen } = machine;
-  const size = offer && `${offer.cpus} cores, ${Math.round(offer.memory_mib / MIB_PER_GIB)} GB`;
+  const size = offer && `${offer.cpus} cores, ${gigabytes(offer.memory_mib)}`;
   const lent = offer && `${size}, ${offer.slots} at once, ${offer.systems.join(" and ")}`;
   const state = !online
     ? `offline, last seen ${ago(Date.now() / 1000 - seen)}`
@@ -66,11 +65,11 @@ async function draw() {
 
   const ready = me.machines.filter(({ offer, paused }) => offer && !paused);
   const cpus = ready.reduce((sum, { offer }) => sum + offer.cpus, 0);
-  const memory = ready.reduce((sum, { offer }) => sum + offer.memory_mib, 0) / MIB_PER_GIB;
+  const memory = ready.reduce((sum, { offer }) => sum + offer.memory_mib, 0);
   $("capacity").textContent =
     ready.length === 0
       ? "None of your machines is taking builds."
-      : `You are lending ${cpus} cores and ${Math.round(memory)} GB on ${ready.length} machine${ready.length > 1 ? "s" : ""}.`;
+      : `You are lending ${cpus} cores and ${gigabytes(memory)} on ${ready.length} machine${ready.length > 1 ? "s" : ""}.`;
 
   $("machines").replaceChildren(
     ...(me.machines.length > 0

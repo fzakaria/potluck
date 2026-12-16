@@ -13,7 +13,10 @@
     <main>
       <header class="brand">
         <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
-        <span class="pool" id="where"></span>
+        <nav class="pool">
+          <a href="/how">How does it work?</a>
+          <span id="where"></span>
+        </nav>
       </header>
 
       <section class="table">
@@ -22,7 +25,6 @@
           <p class="lede" id="summary"></p>
         </div>
         <ul class="pots" id="pots" aria-label="The machines in this potluck"></ul>
-        <p class="key" id="key">A bigger pot has more cores, and steam means it is building.</p>
       </section>
 
       <section class="pair">
@@ -75,6 +77,14 @@
           <span class="small">The old link stops working. Members stay in.</span>
         </p>
       </section>
+
+      <dialog id="machine" aria-labelledby="machine-name">
+        <header>
+          <h2 id="machine-name"></h2>
+          <button type="button" class="quiet" id="machine-close">Close</button>
+        </header>
+        <dl id="machine-facts"></dl>
+      </dialog>
 
       <footer class="foot">
         <p>

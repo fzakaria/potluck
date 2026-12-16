@@ -34,6 +34,11 @@ function columns(nodes, byId) {
  * nodes that are in the list.
  */
 export function drawGraph(into, nodes) {
+  if (nodes.length === 0) {
+    into.replaceChildren();
+    return;
+  }
+
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const laidOut = columns(nodes, byId);
   const rows = Math.max(1, ...laidOut.map((column) => column.length));

@@ -55,6 +55,10 @@ pub struct Pool {
 pub struct Online {
     connection: u64,
     sender: UnboundedSender<ToMachine>,
+    /// Since when, and when the machine last said anything. It answers a
+    /// ping every twenty seconds.
+    pub since: Time,
+    pub heard: Time,
     /// Present while the machine takes builds.
     pub offer: Option<Offer>,
 }
@@ -149,11 +153,23 @@ impl Pool {
             Online {
                 connection: self.connections,
                 sender,
+                since: now,
+                heard: now,
                 offer: None,
             },
         );
         self.change();
         Ok((self.connections, member))
+    }
+
+    /// Anything from a machine is a sign of life. Pages are not told, as
+    /// this happens all the time and changes nothing else.
+    pub fn heard(&mut self, key: EndpointId, connection: u64, now: Time) {
+        if let Some(online) = self.online.get_mut(&key)
+            && online.connection == connection
+        {
+            online.heard = now;
+        }
     }
 
     /// The same machine may have connected again before its old socket
@@ -1017,5 +1033,19 @@ mod tests {
         let late = code(&mut club);
         let answer = club.pool.ask(key(4), "late", link(&late), CODE_LASTS + 1);
         assert!(matches!(answer, Answer::Refused { .. }));
+    }
+
+    // A ping's answer counts as a sign of life for the connection it came
+    // on. One from a connection that was replaced does not.
+    #[test]
+    fn a_machine_is_heard() {
+        let mut club = Club::new();
+        let current = club.pool.online[&key(ADA)].connection;
+
+        club.pool.heard(key(ADA), current, 30);
+        club.pool.heard(key(ADA), current + 100, 60);
+
+        let online = &club.pool.online[&key(ADA)];
+        assert_eq!((online.since, online.heard), (0, 30));
     }
 }

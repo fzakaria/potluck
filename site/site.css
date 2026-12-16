@@ -162,6 +162,9 @@ header.brand img {
 }
 
 .pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
   color: var(--muted);
 }
 
@@ -182,12 +185,11 @@ header.brand img {
 .table .lede {
   color: var(--muted);
   font-size: 17px;
-  max-width: 58ch;
   margin-top: 10px;
 }
 
 .pots {
-  --row: 284px;
+  --row: 306px;
   --columns: 6;
 
   display: grid;
@@ -236,12 +238,6 @@ header.brand img {
   color: var(--good);
 }
 
-.key {
-  font-size: 13.5px;
-  padding: 0 28px 18px;
-  color: var(--muted);
-}
-
 .rim {
   fill: #000;
   opacity: 0.18;
@@ -254,6 +250,10 @@ header.brand img {
 
 .knob {
   fill: var(--ink);
+}
+
+.saucer {
+  fill: var(--line);
 }
 
 .wisp {
@@ -622,7 +622,6 @@ div + .small,
 .lede {
   color: var(--muted);
   font-size: 17px;
-  max-width: 62ch;
   margin-top: 8px;
 }
 
@@ -653,10 +652,6 @@ summary {
 }
 
 /* The table to try things on. */
-.more {
-  margin-top: 10px;
-}
-
 .play {
   display: flex;
   flex-wrap: wrap;
@@ -670,8 +665,13 @@ summary {
   flex: 1 1 260px;
 }
 
+/* Rows with buttons under the pots. */
+.pots.managed {
+  --row: 350px;
+}
+
 .pots.sandbox {
-  --row: 326px;
+  --row: 344px;
   --columns: 5;
 }
 
@@ -778,19 +778,26 @@ summary {
   stroke: var(--tomato);
 }
 
-.place rect {
-  fill: var(--ground);
-  stroke: var(--line);
-}
-
-.place.machine rect {
-  stroke: var(--accent);
+.place .icon {
+  fill: var(--panel);
+  stroke: var(--ink);
   stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
+.place.machine .icon {
+  stroke: var(--accent);
+}
+
+/* The outline keeps a wire from running through the words. */
 .place text {
   text-anchor: middle;
   fill: var(--ink);
+  stroke: var(--panel);
+  stroke-width: 6;
+  stroke-linejoin: round;
+  paint-order: stroke;
   font-size: 12px;
   font-weight: 600;
 }
@@ -815,18 +822,6 @@ summary {
   gap: 10px;
 }
 
-.switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-.switch input {
-  width: auto;
-  margin: 0;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .carries {
     animation: carry 0.7s linear infinite;
@@ -843,16 +838,74 @@ summary {
   }
 }
 
-.prose p {
-  max-width: 68ch;
-}
-
-.prose h2:not(:first-child) {
-  margin-top: 20px;
+.prose {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 40px;
 }
 
 .prose .small {
-  margin-top: 20px;
+  grid-column: 1 / -1;
+}
+
+/* One machine, opened from its pot. */
+.pot {
+  display: grid;
+  justify-items: center;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+button.pot {
+  cursor: pointer;
+}
+
+button.pot:hover b {
+  text-decoration: underline;
+}
+
+dialog {
+  width: min(560px, calc(100vw - 32px));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+dialog::backdrop {
+  background: rgb(10 14 22 / 0.5);
+}
+
+dialog header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+dialog dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 0;
+}
+
+dialog dt {
+  color: var(--muted);
+}
+
+dialog dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#rotate-row {
+  margin-top: 14px;
 }
 
 /* White in both themes, since cameras want dark on light. */
@@ -1005,6 +1058,7 @@ td:first-child {
   .pair,
   .pair.even,
   .wiring,
+  .prose,
   .three {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1023,10 +1077,6 @@ td:first-child {
   .pots,
   .pots.sandbox {
     --columns: 2;
-  }
-
-  .key {
-    padding-inline: 18px;
   }
 
   .board {

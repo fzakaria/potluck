@@ -17,7 +17,10 @@
     <main>
       <header class="brand">
         <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
-        <span class="pool" id="where"><a href="/me">Your machines</a></span>
+        <nav class="pool">
+          <a href="/how">How does it work?</a>
+          <span id="where"><a href="/me">Your machines</a></span>
+        </nav>
       </header>
 
       <section class="table">
@@ -54,7 +57,7 @@
       <section class="panel wiring">
         <svg
           id="wires"
-          viewBox="0 0 400 356"
+          viewBox="0 0 400 404"
           role="img"
           aria-label="Two machines behind their routers, the coordinator, a relay and the binary cache"
         ></svg>
@@ -69,38 +72,44 @@
             <button class="quiet" type="button" id="wire-back">Back</button>
             <button class="button" type="button" id="wire-next">Next</button>
           </div>
-          <label class="switch"
-            ><input type="checkbox" id="strict" /> One of the routers is strict</label
-          >
         </div>
       </section>
 
       <section class="panel prose">
-        <h2>Joining</h2>
-        <p>
-          Somebody starts a potluck and sends the link around. You open it, give a name, and run one
-          command on each machine you want in. A machine can lend itself, or only send builds.
-        </p>
-        <h2>Building</h2>
-        <p>
-          Nix asks potluck before every build. If your machine has room, the build stays there. If
-          not, the coordinator picks a friend's machine that can do it, and the build runs under
-          that machine's own Nix. If everybody who could do it is busy, the build waits its turn and
-          Nix gets on with the others. If nobody can, it fails at once and says what is missing.
-        </p>
-        <h2>Credit</h2>
-        <p>
-          A build costs the CPU time it took, adjusted for how fast that machine is, and the
-          machine's owner gets what you pay. A machine that is on but idle earns a tenth of what its
-          free cores would earn by building. Credit and debt both halve every week. All credit does
-          is decide who goes first when there are more builds than room.
-        </p>
-        <h2>Trust</h2>
-        <p>
-          Nobody checks what comes back. A friend's machine could hand you a tampered package, and a
-          friend who builds on your machine can put things in your Nix store. Treat an invite like
-          giving someone root.
-        </p>
+        <div>
+          <h2>Joining</h2>
+          <p>
+            Somebody starts a potluck and sends the link around. You open it, give a name, and run
+            one command on each machine you want in. A machine can lend itself, or only send builds.
+          </p>
+        </div>
+        <div>
+          <h2>Building</h2>
+          <p>
+            Nix asks potluck before every build. If your machine has room, the build stays there. If
+            not, the coordinator picks a friend's machine that can do it, and the build runs under
+            that machine's own Nix. If everybody who could do it is busy, the build waits its turn
+            and Nix gets on with the others. If nobody can, it fails at once and says what is
+            missing.
+          </p>
+        </div>
+        <div>
+          <h2>Credit</h2>
+          <p>
+            A build costs the CPU time it took, adjusted for how fast that machine is, and the
+            machine's owner gets what you pay. A machine that is on but idle earns a tenth of what
+            its free cores would earn by building. Credit and debt both halve every week. All credit
+            does is decide who goes first when there are more builds than room.
+          </p>
+        </div>
+        <div>
+          <h2>Trust</h2>
+          <p>
+            Nobody checks what comes back. A friend's machine could hand you a tampered package, and
+            a friend who builds on your machine can put things in your Nix store. Treat an invite
+            like giving someone root.
+          </p>
+        </div>
         <p class="small">
           The times and people above are made up. The rules are the ones the server uses, except
           that credit does not fade while you watch.

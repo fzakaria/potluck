@@ -207,22 +207,52 @@ function pot(cores, colour, building) {
   );
 }
 
+function teacup(colour, building) {
+  return svg(
+    "svg",
+    STAND,
+    building && steam(85, 102),
+    svg("ellipse", { cx: 85, cy: 146, rx: 36, ry: 5, class: "saucer" }),
+    svg("path", { d: "M106 116c16-4 16 18-2 16", fill: "none", stroke: colour, "stroke-width": 5 }),
+    svg("path", { d: "M62 110h46v12a22 22 0 0 1-22 22h-2a22 22 0 0 1-22-22z", fill: colour }),
+    svg("path", { d: "M62 110h46v5H62z", class: "rim" }),
+  );
+}
+
+/** The most cores of a machine that comes as a teacup. */
+const TEACUP_CORES = 4;
+
 const cores = (count) => `${Number(count.toFixed(1))} core${count === 1 ? "" : "s"}`;
 
-/** A machine at the table: its pot, and what people ask about it. */
-export function seat(machine, colour) {
+const MIB_PER_GIB = 1024;
+export const gigabytes = (mib) => `${Math.round(mib / MIB_PER_GIB)} GB`;
+
+/**
+ * A machine at the table: its pot, and what people ask about it. With
+ * `open`, the pot is a button that calls it.
+ */
+export function seat(machine, colour, open) {
   const { offer, building, paused } = machine;
   const busy = building.length > 0;
   const more = building.length > 1 ? ` and ${building.length - 1} more` : "";
   const doing = busy ? `${building[0]}${more}` : paused ? "paused" : "free";
+  const picture = offer.cpus <= TEACUP_CORES ? teacup(colour, busy) : pot(offer.cpus, colour, busy);
+  const size = [cores(offer.cpus), offer.memory_mib && gigabytes(offer.memory_mib)];
 
   return html(
     "li",
     { class: paused && "paused" },
-    pot(offer.cpus, colour, busy),
-    html("b", {}, machine.name),
-    html("span", {}, `${machine.owner}, ${cores(offer.cpus)}`),
-    html("span", {}, offer.systems.join(", ")),
+    open
+      ? html(
+          "button",
+          { type: "button", class: "pot", click: open },
+          picture,
+          html("b", {}, machine.name),
+        )
+      : html("div", { class: "pot" }, picture, html("b", {}, machine.name)),
+    html("span", {}, machine.owner),
+    html("span", {}, size.filter(Boolean).join(", ")),
+    offer.slots && html("span", {}, `${building.length} of ${offer.slots} builds`),
     html("span", { class: busy ? "busy" : "idle" }, doing),
   );
 }
