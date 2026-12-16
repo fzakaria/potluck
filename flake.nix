@@ -4,9 +4,17 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Runs a container in a browser tab: the worker of spike (b).
+    # Packages unkernel, the Linux that a lent tab boots.
     tabc.url = "github:fzakaria/tabc";
     tabc.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  # What CI has built already.
+  nixConfig = {
+    extra-substituters = [ "https://potluck.cachix.org" ];
+    extra-trusted-public-keys = [
+      "potluck.cachix.org-1:kKQuFH3Qba1r6UKfl3mEv5W6/IYAcDBbV1jIc9mTkmY="
+    ];
   };
 
   outputs =
@@ -23,37 +31,9 @@
       guestPkgs = nixpkgs.legacyPackages.aarch64-linux;
 
       rust = import ./nix/rust.nix { inherit pkgs; };
-
-      # GNU hello under a name the binary cache does not have, so that
-      # asking for it is asking for a build.
-      uncached = hello: hello.overrideAttrs { pname = "potluck-hello"; };
     in
     {
       packages.${system} = {
-        hello = uncached pkgs.hello;
-        hello-tab = uncached guestPkgs.hello;
-
-        # the smallest build there is: one shell, one file
-        trivial-tab = derivation {
-          name = "potluck-trivial";
-          system = "aarch64-linux";
-          builder = "${guestPkgs.busybox-sandbox-shell}/bin/busybox";
-          args = [
-            "sh"
-            "-c"
-            "echo built in a tab > $out"
-          ];
-        };
-
-        # the tab worker, bare and with hello's build inputs in its store
-        tab-bundle = import ./spikes/tab/bundle.nix { inherit pkgs guestPkgs; };
-        tab-bundle-preloaded = import ./spikes/tab/bundle.nix {
-          inherit pkgs guestPkgs;
-          preload = [ (uncached guestPkgs.hello).inputDerivation ];
-        };
-
-        tabc = tabc.packages.${system}.tabc;
-
         # what runs on every machine
         potluck = rust {
           crate = "potluck";
@@ -91,6 +71,16 @@
         iroh-relay = import ./nix/iroh-relay.nix { inherit pkgs; };
       };
 
+      # An ARM machine can lend and build. The pages and the coordinator
+      # are built on x86_64 alone.
+      packages.aarch64-linux = {
+        potluck = import ./nix/rust.nix { pkgs = guestPkgs; } {
+          crate = "potluck";
+          description = "Pool a club's machines into one Nix remote builder";
+        };
+        default = self.packages.aarch64-linux.potluck;
+      };
+
       nixosModules = {
         # a machine that builds with the pool, and for it if told to lend
         default = import ./nix/module.nix self;
@@ -103,15 +93,6 @@
         deploy = {
           type = "app";
           program = pkgs.lib.getExe self.packages.${system}.deploy;
-        };
-
-        # `nix run .#reload`: does a tab's store survive a reload?
-        reload = {
-          type = "app";
-          program = "${pkgs.writeShellScript "potluck-reload" ''
-            exec ${pkgs.python3}/bin/python3 ${./spikes/tab/reload}/serve.py \
-              ${./spikes/tab/reload} ${tabc.packages.${system}.share}/unkernel ${pkgs.chromium}/bin/chromium
-          ''}";
         };
       };
 
