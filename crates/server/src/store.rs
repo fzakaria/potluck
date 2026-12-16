@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS members (
     created INTEGER NOT NULL
 );
 
--- A machine, a worker or a tab. The iroh key is its identity.
+-- A machine. The iroh key is its identity.
 CREATE TABLE IF NOT EXISTS machines (
     key    TEXT PRIMARY KEY,
     member INTEGER NOT NULL REFERENCES members,

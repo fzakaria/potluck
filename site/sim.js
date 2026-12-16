@@ -17,7 +17,7 @@ export class Pool {
     this.asked = 0;
   }
 
-  /** `{ owner, name, cpus, system, speed, kind }` sits down at the table. */
+  /** `{ owner, name, cpus, system, speed }` sits down at the table. */
   join(person) {
     const slots = Math.max(1, Math.floor(person.cpus / CPUS_PER_BUILD));
     this.people.push({ ...person, slots, credit: 0 });

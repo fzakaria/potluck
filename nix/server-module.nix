@@ -27,12 +27,6 @@ in
       example = "https://potluck.example";
       description = "The address people use.";
     };
-
-    relay = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "The iroh relay for tabs. The default is n0's public ones.";
-    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -44,8 +38,7 @@ in
         POTLUCK_URL = cfg.url;
         POTLUCK_SITE = "${packages.site}";
         POTLUCK_DATABASE = "/var/lib/potluck-server/potluck.db";
-      }
-      // lib.optionalAttrs (cfg.relay != null) { POTLUCK_RELAY = cfg.relay; };
+      };
       serviceConfig = {
         ExecStart = lib.getExe packages.potluck-server;
         DynamicUser = true;

@@ -54,7 +54,7 @@ mod tests {
         assert_eq!(fade(100.0, -DAY), 100.0);
     }
 
-    // The same build is worth the same on a fast machine and on a tab
+    // The same build is worth the same on a fast machine and on one
     // sixteen times slower, and nonsense is worth nothing.
     #[test]
     fn a_build_is_worth_the_same_anywhere() {
@@ -63,14 +63,14 @@ mod tests {
         assert_eq!(build(-5.0, 1.0), 0.0);
     }
 
-    // An idle server earns by its size, so more than a tab, and only for
-    // the part of it that is free.
+    // An idle server earns by its size, so more than a small old one, and
+    // only for the part of it that is free.
     #[test]
     fn standby_pays_by_free_capacity() {
         let server = standby(256.0, 1.0, 8, 8, 3600.0);
-        let tab = standby(2.0, 1.0 / 16.0, 1, 1, 3600.0);
+        let old = standby(2.0, 1.0 / 16.0, 1, 1, 3600.0);
 
-        assert!((server / tab - 2048.0).abs() < 1e-6);
+        assert!((server / old - 2048.0).abs() < 1e-6);
         assert!((standby(256.0, 1.0, 4, 8, 3600.0) - server / 2.0).abs() < 1e-6);
         assert_eq!(standby(256.0, 1.0, 0, 8, 3600.0), 0.0);
         assert_eq!(standby(4.0, 1.0, 0, 0, 3600.0), 0.0);

@@ -18,28 +18,7 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs",
-        "tabc": "tabc"
-      }
-    },
-    "tabc": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796835308,
-        "narHash": "sha256-SsusRFu+VauKnGt8lb9XQk9LPLY0j5qnFnQwBEAdNVo=",
-        "owner": "fzakaria",
-        "repo": "tabc",
-        "rev": "81a1835de9f5d58e736663572b154ddc107d25ba",
-        "type": "github"
-      },
-      "original": {
-        "owner": "fzakaria",
-        "repo": "tabc",
-        "type": "github"
+        "nixpkgs": "nixpkgs"
       }
     }
   },

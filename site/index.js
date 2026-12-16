@@ -7,14 +7,14 @@ const EXAMPLE = [
   ["mini", "juniper", 10, "aarch64-linux", []],
   ["nyx", "farid", 16, "x86_64-linux", []],
   ["old-thinkpad", "wren", 4, "x86_64-linux", ["tzdata-2026c"]],
-  ["wren's phone", "wren", 2, "aarch64-linux", ["man-pages-6.17"], "tab"],
+  ["raspberry-pi", "wren", 4, "aarch64-linux", ["man-pages-6.17"]],
 ];
 const OWNERS = ["farid", "otter", "juniper", "wren"];
 
 $("pots").append(
-  ...EXAMPLE.map(([name, owner, cpus, system, building, kind]) =>
+  ...EXAMPLE.map(([name, owner, cpus, system, building]) =>
     seat(
-      { name, owner, building, offer: { cpus, kind, systems: [system] } },
+      { name, owner, building, offer: { cpus, systems: [system] } },
       enamel(OWNERS.indexOf(owner)),
     ),
   ),

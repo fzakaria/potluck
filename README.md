@@ -23,8 +23,7 @@
 
 A potluck is a small group that pools its machines. Everybody's builds
 go to whoever has a machine free. Lending CPU time earns credit, and
-credit moves your own builds up the queue. A browser tab can join too,
-as a small and slow worker.
+credit moves your own builds up the queue.
 
 **Only join with people you would give root to.** Nobody checks what a
 member's machine built for you, and a member whose builds you take can
@@ -69,9 +68,6 @@ $ nix run github:fzakaria/potluck -- worker --cpus 4 --memory 8G
 
 It asks sudo for root. Builds run through this machine's own Nix, in its
 own store. systemd holds all of them together to the limits.
-
-A tab lends itself at `/tab`. It runs a small aarch64 Linux with Nix,
-and needs Chrome or Edge.
 
 ## Build without NixOS
 

@@ -985,11 +985,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -2426,21 +2424,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-stream",
- "tower",
  "tower-http",
-]
-
-[[package]]
-name = "potluck-tab"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.3.4",
- "iroh",
- "js-sys",
- "potluck-protocol",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

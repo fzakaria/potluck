@@ -8,7 +8,7 @@ const PEOPLE = [
   { owner: "otter", name: "otter-box", cpus: 64, system: "x86_64-linux", speed: 0.8 },
   { owner: "wren", name: "old-thinkpad", cpus: 4, system: "x86_64-linux", speed: 0.5 },
   { owner: "juniper", name: "mini", cpus: 10, system: "aarch64-linux", speed: 1.3 },
-  { owner: "pavel", name: "a phone", cpus: 2, system: "aarch64-linux", speed: 0.3, kind: "tab" },
+  { owner: "pavel", name: "raspberry-pi", cpus: 4, system: "aarch64-linux", speed: 0.3 },
 ];
 const PACKAGES = {
   you: ["firefox", "nss", "cairo", "pango", "gtk4", "rustc"],
@@ -45,8 +45,7 @@ const absent = () => PEOPLE.filter(({ owner }) => !pool.person(owner));
 function invite() {
   const [person] = absent();
   pool.join(person);
-  const thing = person.kind === "tab" ? "a browser tab on a phone" : `${person.cpus} cores`;
-  say(`${who(person.owner)} opened the invite link and brought ${thing}.`);
+  say(`${who(person.owner)} opened the invite link and brought ${person.cpus} cores.`);
   update();
 }
 
@@ -95,14 +94,14 @@ const seats = new Map();
 /** A seat is drawn again only when its builds change, so steam rises. */
 function drawSeats() {
   for (const person of pool.people) {
-    const { owner, name, cpus, system, kind } = person;
+    const { owner, name, cpus, system } = person;
     const building = pool.at(owner).map((one) => one.name);
     const state = building.join();
     if (seats.get(owner)?.state === state) {
       continue;
     }
 
-    const offer = { cpus, kind, systems: [system] };
+    const offer = { cpus, systems: [system] };
     const element = seat({ name, owner, building, offer }, colour(owner));
     element.append(
       html(

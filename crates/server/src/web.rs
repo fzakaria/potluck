@@ -52,7 +52,6 @@ pub fn routes() -> Router<App> {
         .route("/potluck/{slug}/remove-machine", post(bar_machine))
         .route("/machine/pause", post(pause_machine))
         .route("/machine/remove", post(remove_machine))
-        .route("/tab", get(tab))
         .route("/events", get(events))
 }
 
@@ -631,18 +630,6 @@ async fn events(
     let changes = WatchStream::new(app.pool().changes());
     let events = changes.map(|count| Ok(Event::default().data(count.to_string())));
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
-}
-
-#[derive(Serialize)]
-struct Tab {
-    relay: Option<String>,
-}
-
-/// What a tab needs to know before it starts.
-async fn tab(State(app): State<App>) -> Json<Tab> {
-    Json(Tab {
-        relay: app.relay.as_deref().map(String::from),
-    })
 }
 
 /// What people call a derivation: its file name, without the hash.

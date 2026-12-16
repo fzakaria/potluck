@@ -20,10 +20,3 @@ tokio = { version = "1", features = ["full"] }
 
 [profile.release]
 strip = true
-
-# The tab's module is downloaded by every visitor who lends a tab.
-[profile.wasm]
-inherits = "release"
-opt-level = "s"
-lto = true
-codegen-units = 1

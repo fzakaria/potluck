@@ -3,10 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-    # Packages unkernel, the Linux that a lent tab boots.
-    tabc.url = "github:fzakaria/tabc";
-    tabc.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   # What CI has built already.
@@ -21,14 +17,10 @@
     {
       self,
       nixpkgs,
-      tabc,
     }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-
-      # A tab's guest is aarch64 on every host.
-      guestPkgs = nixpkgs.legacyPackages.aarch64-linux;
 
       rust = import ./nix/rust.nix { inherit pkgs; };
     in
@@ -49,16 +41,7 @@
         };
 
         # the pages
-        site = import ./nix/site.nix {
-          inherit pkgs;
-          tab = self.packages.${system}.tab-assets;
-        };
-
-        # what a lent tab downloads
-        tab-assets = import ./nix/tab.nix {
-          inherit pkgs guestPkgs;
-          unkernel = "${tabc.packages.${system}.share}/unkernel";
-        };
+        site = import ./nix/site.nix { inherit pkgs; };
 
         # puts the coordinator and its pages on a machine over ssh
         deploy = import ./nix/deploy.nix {
@@ -74,7 +57,7 @@
       # An ARM machine can lend and build. The pages and the coordinator
       # are built on x86_64 alone.
       packages.aarch64-linux = {
-        potluck = import ./nix/rust.nix { pkgs = guestPkgs; } {
+        potluck = import ./nix/rust.nix { pkgs = nixpkgs.legacyPackages.aarch64-linux; } {
           crate = "potluck";
           description = "Pool a club's machines into one Nix remote builder";
         };
@@ -120,13 +103,7 @@
           pkgs.clippy
           pkgs.rustc
           pkgs.rustfmt
-          # the tab's module
-          pkgs.lld
-          pkgs.wasm-bindgen-cli_0_2_126
         ];
-        # ring has C code, and the wrapped clang adds flags for the host.
-        CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
-        AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
       };
     };
 }

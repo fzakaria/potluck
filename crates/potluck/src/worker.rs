@@ -15,7 +15,7 @@ use iroh::{
     Endpoint,
     endpoint::{Connection, RecvStream, SendStream},
 };
-use potluck_protocol::{EndpointId, JobId, Offer, ToCoordinator, WorkerKind};
+use potluck_protocol::{EndpointId, JobId, Offer, ToCoordinator};
 use tokio::{
     process::{ChildStdin, ChildStdout},
     sync::oneshot,
@@ -77,7 +77,6 @@ pub fn offer(limits: Limits) -> Result<Offer> {
         memory_mib: limits.memory.unwrap_or(memory).min(memory),
         speed: speed::measure(),
         relay: None,
-        kind: WorkerKind::Machine,
         running: Vec::new(),
     })
 }

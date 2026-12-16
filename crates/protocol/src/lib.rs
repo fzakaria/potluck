@@ -175,18 +175,10 @@ pub struct Offer {
     /// CPU-seconds of the reference machine in one of this worker's.
     pub speed: f64,
     pub relay: Option<RelayUrl>,
-    pub kind: WorkerKind,
     /// Jobs under way. The coordinator may have restarted since, and
     /// learns from this which slots are taken.
     #[serde(default)]
     pub running: Vec<JobId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WorkerKind {
-    Machine,
-    Tab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,27 +214,6 @@ pub struct PotluckStatus {
 mod tests {
     use super::*;
 
-    // The tab speaks this protocol from JavaScript, so the JSON itself is
-    // part of the protocol: one message of each direction, letter for
-    // letter.
-    #[test]
-    fn the_json_is_what_the_tab_expects() {
-        let ended = ToCoordinator::Ended {
-            job: 7,
-            cpu_seconds: 1.5,
-        };
-        assert_eq!(
-            serde_json::to_string(&ended).unwrap(),
-            r#"{"type":"ended","job":7,"cpu_seconds":1.5}"#
-        );
-
-        let challenge = ToMachine::Challenge { nonce: "n".into() };
-        assert_eq!(
-            serde_json::to_string(&challenge).unwrap(),
-            r#"{"type":"challenge","nonce":"n"}"#
-        );
-    }
-
     // A signature over the challenge is accepted for the key that made it
     // and for the nonce it was made for, and for nothing else.
     #[test]
@@ -266,23 +237,5 @@ mod tests {
                 .verify(&challenge_text("one"), &signature)
                 .is_err()
         );
-    }
-
-    // The tab writes this message without the Rust types, so its form must
-    // not change by itself: the signature is an array of 64 numbers.
-    #[test]
-    fn a_signature_is_an_array_of_bytes() {
-        const SIGNATURE_BYTES: usize = 64;
-        let key = SecretKey::from_bytes(&[7; 32]);
-        let hello = ToCoordinator::Hello {
-            key: key.public(),
-            signature: key.sign(&challenge_text("nonce")),
-            name: "tab".into(),
-        };
-
-        let json = serde_json::to_value(&hello).unwrap();
-        assert_eq!(json["type"], "hello");
-        assert_eq!(json["key"], key.public().to_string());
-        assert_eq!(json["signature"].as_array().unwrap().len(), SIGNATURE_BYTES);
     }
 }

@@ -2,7 +2,7 @@
 # flake defines:
 #
 #   checks.potluck, potluck-server  the Rust tests, as the packages build
-#   checks.site       the pages and what a lent tab downloads build
+#   checks.site       the pages build
 #   checks.pool-vm    two machines behind two NATs build for each other
 #   checks.credit-vm  who goes first when machines are short
 name: ci

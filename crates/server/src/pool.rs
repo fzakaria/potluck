@@ -758,7 +758,7 @@ fn random(length: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use potluck_protocol::{Outcome, SecretKey, WorkerKind};
+    use potluck_protocol::{Outcome, SecretKey};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
@@ -778,7 +778,6 @@ mod tests {
             memory_mib: 1024,
             speed: 2.0,
             relay: None,
-            kind: WorkerKind::Machine,
             running: running.to_vec(),
         }
     }

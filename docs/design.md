@@ -47,7 +47,7 @@ Asked in this order, for each build:
 The unit is a CPU-second on a reference machine. A worker measures the
 CPU time of a build and the coordinator multiplies it by the worker's
 speed, from a short benchmark when the worker joins. Without that
-factor a tab would earn 16 times what a laptop does for the same build.
+factor an old machine would earn more than a fast one for the same build.
 
 - The worker's owner gains it, the one who asked loses it.
 - Credit halves every week, debt too.
@@ -58,7 +58,7 @@ factor a tab would earn 16 times what a laptop does for the same build.
 
 Being ready earns too: a tenth of what the free CPUs would earn by
 building, at that machine's speed. A server with 256 threads that
-nobody uses therefore earns far more than a tab does. The weekly
+nobody uses therefore earns far more than an idle laptop. The weekly
 halving limits both.
 
 The worker reports its own numbers. Under the trust model that is
@@ -74,7 +74,7 @@ key, and no key is ever copied.
 - **A link code** adds a key to an existing member. `potluck open` prints
   one on a machine that is already in, and so does a member's page.
   `potluck join` takes it like an invite. It
-  works once, for ten minutes. That is how a desktop, a laptop and a tab earn for one
+  works once, for ten minutes. That is how a desktop and a laptop earn for one
   person.
 - **A lost key** is replaced by a link code from another of the member's
   machines or browsers.
@@ -106,7 +106,7 @@ member's potlucks in the order they were joined.
 
 Apart from the live page of each potluck, a page for each member:
 
-- every machine and tab, with its limits and what it is doing, and
+- every machine, with its limits and what it is doing, and
   buttons to pause or remove it;
 - the capacity offered in total;
 - for each potluck, what was contributed and used, and the credit left.
