@@ -107,6 +107,7 @@ async fn main() -> Result<()> {
         .route_service("/code/{code}", page("code.html"))
         .route_service("/me", page("me.html"))
         .route_service("/tab", page("tab.html"))
+        .route_service("/how", page("how.html"))
         .nest_service("/assets", assets)
         .fallback_service(pages)
         // The guest in a tab needs memory that its threads share, which

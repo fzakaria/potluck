@@ -188,9 +188,10 @@ header.brand img {
 
 .pots {
   --row: 284px;
+  --columns: 6;
 
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
   grid-auto-rows: var(--row);
   background: url("cloth.svg") repeat 0 0 / 32px var(--row);
 }
@@ -655,6 +656,209 @@ summary {
   cursor: pointer;
 }
 
+/* The table to try things on. */
+.more {
+  margin-top: 10px;
+}
+
+.play {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin: 18px 0 8px;
+  min-height: 72px;
+}
+
+.play p {
+  flex: 1 1 260px;
+}
+
+.pots.sandbox {
+  --row: 326px;
+  --columns: 5;
+}
+
+.seat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.parcel {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: var(--ink);
+  color: var(--panel);
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.chips li,
+.tally li {
+  border-left: 4px solid var(--owner);
+}
+
+.chips li {
+  padding: 2px 8px;
+  background: var(--ground);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.chips code {
+  color: var(--ink);
+}
+
+.tally li {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0 2px 10px;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log li {
+  padding: 5px 0;
+  font-size: 14px;
+}
+
+.log li + li {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
+/* What talks to what. */
+.wiring {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 18px 32px;
+  align-items: center;
+}
+
+.wiring svg {
+  width: 100%;
+  max-width: 600px;
+}
+
+.wire {
+  stroke: var(--line);
+  stroke-width: 2;
+}
+
+.carries {
+  visibility: hidden;
+  stroke: var(--accent);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1 13;
+}
+
+.carries.on {
+  visibility: visible;
+}
+
+.missed .carries {
+  stroke: var(--tomato);
+}
+
+.place rect {
+  fill: var(--ground);
+  stroke: var(--line);
+}
+
+.place.machine rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.place text {
+  text-anchor: middle;
+  fill: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.place .under {
+  fill: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+.step {
+  min-height: 190px;
+}
+
+.step h3 {
+  margin: 10px 0 4px;
+  font-size: 22px;
+}
+
+.turns {
+  display: flex;
+  gap: 10px;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.switch input {
+  width: auto;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .carries {
+    animation: carry 0.7s linear infinite;
+  }
+
+  .carries.back {
+    animation-direction: reverse;
+  }
+}
+
+@keyframes carry {
+  from {
+    stroke-dashoffset: 14;
+  }
+}
+
+.prose p {
+  max-width: 68ch;
+}
+
+.prose h2:not(:first-child) {
+  margin-top: 20px;
+}
+
+.prose .small {
+  margin-top: 20px;
+}
+
 /* White in both themes, since cameras want dark on light. */
 .qr {
   display: block;
@@ -847,12 +1051,14 @@ td:first-child {
 @media (max-width: 860px) {
   .pair,
   .pair.even,
+  .wiring,
   .three {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .pots {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .pots,
+  .pots.sandbox {
+    --columns: 3;
   }
 }
 
@@ -861,8 +1067,9 @@ td:first-child {
     padding: 20px 18px 8px;
   }
 
-  .pots {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .pots,
+  .pots.sandbox {
+    --columns: 2;
   }
 
   .key {

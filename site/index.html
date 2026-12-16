@@ -26,12 +26,9 @@
             A potluck pools a few friends' computers into one Nix remote builder. Yours helps while
             it is idle, and the more it helps, the sooner your own builds get a turn.
           </p>
+          <p class="more"><a href="/how">How does it work?</a></p>
         </div>
         <ul class="pots" id="pots" aria-label="An example of a potluck's machines"></ul>
-        <p class="key">
-          An example. A bigger pot has more cores, steam means it is building, and a teacup is a
-          browser tab.
-        </p>
       </section>
 
       <section class="panel" id="yours" hidden>
@@ -63,24 +60,24 @@
 
       <section class="three">
         <div class="panel">
-          <h2>Nix does the building</h2>
+          <h2>You still type nix build</h2>
           <p class="small">
-            Run <code>nix build</code> as always. What your machine has no room for goes to a
-            friend's, over an encrypted connection from one machine to the other.
+            Your machine builds what it has room for. The rest goes to whichever friend has a free
+            one, encrypted on the way there and back.
           </p>
         </div>
         <div class="panel">
-          <h2>Help earns a place in line</h2>
+          <h2>Helpers go first</h2>
           <p class="small">
-            Building for others earns the most, and being ready earns a little too. Credit fades by
-            half each week. Nobody is ever refused for being in debt.
+            When there are more builds than machines, the person who has helped most is next.
+            Leaving an idle machine on counts too. Last month's help is mostly forgotten by now.
           </p>
         </div>
         <div class="panel">
-          <h2>It runs on trust</h2>
+          <h2>Only invite people you trust</h2>
           <p class="small">
-            Members build in each other's Nix stores, and nobody checks the results. Invite people
-            you would give a login on your machine.
+            Your friends' builds end up in your Nix store, and nobody checks them. If you would not
+            give someone root on your laptop, leave them out.
           </p>
         </div>
       </section>

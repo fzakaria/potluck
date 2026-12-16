@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How does a potluck work?</title>
+    <meta
+      name="description"
+      content="Seat some friends at the table, start a few builds, and see where they go."
+    />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <script type="module" src="/how.js"></script>
+    <script type="module" src="/wires.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
+        <span class="pool" id="where"><a href="/me">Your machines</a></span>
+      </header>
+
+      <section class="table">
+        <div class="pitch">
+          <h1>How does it work?</h1>
+          <p class="lede">
+            Here is a table to try it on. Each pot is somebody's computer, bigger with more cores,
+            and it steams while it builds. A teacup is a browser tab.
+          </p>
+          <div class="play">
+            <button class="button" type="button" id="invite">Invite a friend</button>
+            <p id="hint" aria-live="polite"></p>
+          </div>
+        </div>
+        <ul class="pots sandbox" id="pots"></ul>
+      </section>
+
+      <section class="three">
+        <div class="panel">
+          <h2>In line</h2>
+          <p class="small" id="nobody">Nobody is waiting.</p>
+          <ol class="chips" id="line"></ol>
+        </div>
+        <div class="panel">
+          <h2>Credit</h2>
+          <ol class="tally" id="credit"></ol>
+        </div>
+        <div class="panel">
+          <h2>What happened</h2>
+          <ol class="log" id="log"></ol>
+        </div>
+      </section>
+
+      <section class="panel wiring">
+        <svg
+          id="wires"
+          viewBox="0 0 400 356"
+          role="img"
+          aria-label="Two machines behind their routers, the coordinator, a relay and the binary cache"
+        ></svg>
+        <div>
+          <h2>What talks to what</h2>
+          <p class="small" id="wire-count"></p>
+          <div class="step" aria-live="polite">
+            <h3 id="wire-title"></h3>
+            <p id="wire-text"></p>
+          </div>
+          <div class="turns">
+            <button class="quiet" type="button" id="wire-back">Back</button>
+            <button class="button" type="button" id="wire-next">Next</button>
+          </div>
+          <label class="switch"
+            ><input type="checkbox" id="strict" /> One of the routers is strict</label
+          >
+        </div>
+      </section>
+
+      <section class="panel prose">
+        <h2>Joining</h2>
+        <p>
+          Somebody starts a potluck and sends the link around. You open it, give a name, and run one
+          command on each machine you want in. A machine can lend itself, or only send builds.
+        </p>
+        <h2>Building</h2>
+        <p>
+          Nix asks potluck before every build. If your machine has room, the build stays there. If
+          not, the coordinator picks a friend's machine that can do it, and the build runs under
+          that machine's own Nix. If everybody who could do it is busy, the build waits its turn and
+          Nix gets on with the others. If nobody can, it fails at once and says what is missing.
+        </p>
+        <h2>Credit</h2>
+        <p>
+          A build costs the CPU time it took, adjusted for how fast that machine is, and the
+          machine's owner gets what you pay. A machine that is on but idle earns a tenth of what its
+          free cores would earn by building. Credit and debt both halve every week. All credit does
+          is decide who goes first when there are more builds than room.
+        </p>
+        <h2>Trust</h2>
+        <p>
+          Nobody checks what comes back. A friend's machine could hand you a tampered package, and a
+          friend who builds on your machine can put things in your Nix store. Treat an invite like
+          giving someone root.
+        </p>
+        <p class="small">
+          The times and people above are made up. The rules are the ones the server uses, except
+          that credit does not fade while you watch.
+        </p>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+  </body>
+</html>
