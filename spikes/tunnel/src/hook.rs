@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 /// The setting that names the remote machines.
 const BUILDERS: &str = "builders";
@@ -58,6 +58,8 @@ pub struct Options {
     /// spike's stand-in for a coordinator with nobody free.
     #[arg(long, required = true)]
     machine: Vec<Machine>,
+    #[arg(long, value_enum, default_value_t = Prefer::Here)]
+    prefer: Prefer,
     /// Nix, whose own hook does the copying and the building.
     #[arg(long, default_value = "nix")]
     nix: PathBuf,
@@ -97,11 +99,29 @@ impl FromStr for Machine {
 
 /// What nix-daemon asks about one build.
 struct Question {
-    /// Whether nix-daemon has a free slot for the build itself.
-    can_build_here: u64,
+    /// 1 while nix-daemon runs fewer builds than its `max-jobs`, else 0.
+    free_slots_here: u64,
     system: String,
     derivation: String,
     features: BTreeSet<String>,
+}
+
+/// Whether the machine that asks could do the build itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Here {
+    /// Right away: the build fits and a slot is free.
+    Now,
+    /// Not now, or never.
+    Cannot,
+}
+
+/// Who gets a build that both this machine and the pool could do now.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Prefer {
+    /// This machine: nothing is copied, and nobody is asked for a favour.
+    Here,
+    /// The pool, as Nix's own hook does with its remote machines.
+    Pool,
 }
 
 enum Decision<'a> {
@@ -115,7 +135,8 @@ pub fn run(options: &Options) -> Result<()> {
     let settings = read_settings(&mut input)?;
 
     while let Some(question) = read_question(&mut input)? {
-        let machine = match decide(&options.machine, &question) {
+        let here = here(&settings, &question);
+        let machine = match decide(&options.machine, &question, here, options.prefer) {
             Decision::Accept(machine) => machine,
             Decision::Postpone => {
                 reply(REPLY_POSTPONE)?;
@@ -159,7 +180,40 @@ pub fn run(options: &Options) -> Result<()> {
     Ok(())
 }
 
-fn decide<'a>(machines: &'a [Machine], question: &Question) -> Decision<'a> {
+/// Judge this machine by the settings nix-daemon sent.
+fn here(settings: &[(String, String)], question: &Question) -> Here {
+    let words = |wanted: &'static str| {
+        settings
+            .iter()
+            .filter(move |(name, _)| name == wanted)
+            .flat_map(|(_, value)| value.split_whitespace())
+    };
+
+    let system_fits = words("system")
+        .chain(words("extra-platforms"))
+        .any(|system| system == question.system);
+    let features_fit = question
+        .features
+        .iter()
+        .all(|wanted| words("system-features").any(|feature| feature == wanted));
+
+    if question.free_slots_here > 0 && system_fits && features_fit {
+        Here::Now
+    } else {
+        Here::Cannot
+    }
+}
+
+fn decide<'a>(
+    machines: &'a [Machine],
+    question: &Question,
+    here: Here,
+    prefer: Prefer,
+) -> Decision<'a> {
+    if here == Here::Now && prefer == Prefer::Here {
+        return Decision::Decline;
+    }
+
     let fitting: Vec<&Machine> = machines
         .iter()
         .filter(|machine| machine.system == question.system)
@@ -177,6 +231,9 @@ fn decide<'a>(machines: &'a [Machine], question: &Question) -> Decision<'a> {
 
     match free {
         Some(machine) => Decision::Accept(machine),
+        // nix-daemon holds a postponed build back even when it has a
+        // slot for the build, so only a build it cannot do may wait.
+        None if here == Here::Now => Decision::Decline,
         None => Decision::Postpone,
     }
 }
@@ -285,7 +342,7 @@ fn read_question(input: &mut impl BufRead) -> Result<Option<Question>> {
         return Ok(None);
     }
 
-    let can_build_here = read_number(input)?;
+    let free_slots_here = read_number(input)?;
     let system = read_string(input)?;
     let derivation = read_string(input)?;
     let count = read_number(input)?;
@@ -294,7 +351,7 @@ fn read_question(input: &mut impl BufRead) -> Result<Option<Question>> {
         .collect::<Result<_>>()?;
 
     Ok(Some(Question {
-        can_build_here,
+        free_slots_here,
         system,
         derivation,
         features,
@@ -303,7 +360,7 @@ fn read_question(input: &mut impl BufRead) -> Result<Option<Question>> {
 
 fn write_question(output: &mut impl Write, question: &Question) -> Result<()> {
     write_string(output, TRY)?;
-    write_number(output, question.can_build_here)?;
+    write_number(output, question.free_slots_here)?;
     write_string(output, &question.system)?;
     write_string(output, &question.derivation)?;
     write_number(output, question.features.len() as u64)?;
@@ -349,7 +406,7 @@ mod tests {
 
     fn question(system: &str, features: &[&str]) -> Question {
         Question {
-            can_build_here: 0,
+            free_slots_here: 0,
             system: system.into(),
             derivation: "/nix/store/00000000000000000000000000000000-x.drv".into(),
             features: features.iter().map(|feature| feature.to_string()).collect(),
@@ -373,37 +430,113 @@ mod tests {
         assert!(read_question(&mut [].as_slice()).unwrap().is_none());
     }
 
-    // The three answers: a build that fits a free machine is accepted,
-    // one that fits only a busy machine waits, and one that fits no
-    // machine is declined at once.
+    /// A pool of one machine, whose busy mark is in a directory of the
+    /// test's own.
+    struct Pool {
+        directory: PathBuf,
+        machines: Vec<Machine>,
+    }
+
+    impl Pool {
+        fn new(test: &str) -> Self {
+            let name = format!("potluck-{test}-{}", std::process::id());
+            let directory = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&directory).unwrap();
+
+            let ticket = directory.join("leviathan.ticket");
+            let machine = format!("leviathan,x86_64-linux,kvm,{}", ticket.display());
+            Self {
+                directory,
+                machines: vec![machine.parse().unwrap()],
+            }
+        }
+
+        fn occupy(&self) {
+            std::fs::write(self.directory.join("leviathan.busy"), "").unwrap();
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    // A build this machine cannot do: accepted while the machine that
+    // fits is free, postponed while that machine is busy, and declined
+    // at once when no machine fits.
     #[test]
-    fn decides_by_fit_and_then_by_load() {
-        let directory = std::env::temp_dir().join(format!("potluck-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let ticket = directory.join("leviathan.ticket");
-        let machines: Vec<Machine> = vec![
-            format!("leviathan,x86_64-linux,kvm,{}", ticket.display())
-                .parse()
-                .unwrap(),
-        ];
+    fn pool_decides_by_fit_and_then_by_load() {
+        let pool = Pool::new("fit");
+        let decide = |system, features: &[&str]| {
+            decide(
+                &pool.machines,
+                &question(system, features),
+                Here::Cannot,
+                Prefer::Here,
+            )
+        };
 
-        let fits = question("x86_64-linux", &["kvm"]);
-        assert!(matches!(decide(&machines, &fits), Decision::Accept(_)));
-
-        std::fs::write(directory.join("leviathan.busy"), "").unwrap();
-        assert!(matches!(decide(&machines, &fits), Decision::Postpone));
-
-        let wrong_system = question("aarch64-linux", &[]);
         assert!(matches!(
-            decide(&machines, &wrong_system),
-            Decision::Decline
+            decide("x86_64-linux", &["kvm"]),
+            Decision::Accept(_)
         ));
-        let wrong_feature = question("x86_64-linux", &["big-parallel"]);
+        assert!(matches!(decide("aarch64-linux", &[]), Decision::Decline));
         assert!(matches!(
-            decide(&machines, &wrong_feature),
+            decide("x86_64-linux", &["big-parallel"]),
             Decision::Decline
         ));
 
-        std::fs::remove_dir_all(&directory).unwrap();
+        pool.occupy();
+        assert!(matches!(
+            decide("x86_64-linux", &["kvm"]),
+            Decision::Postpone
+        ));
+    }
+
+    // A build this machine has a free slot for never waits for the pool,
+    // and goes to the pool only if the person prefers the pool.
+    #[test]
+    fn a_free_slot_here_is_never_kept_waiting() {
+        let pool = Pool::new("here");
+        let decide = |prefer| {
+            decide(
+                &pool.machines,
+                &question("x86_64-linux", &[]),
+                Here::Now,
+                prefer,
+            )
+        };
+
+        assert!(matches!(decide(Prefer::Here), Decision::Decline));
+        assert!(matches!(decide(Prefer::Pool), Decision::Accept(_)));
+
+        pool.occupy();
+        assert!(matches!(decide(Prefer::Here), Decision::Decline));
+        assert!(matches!(decide(Prefer::Pool), Decision::Decline));
+    }
+
+    // Whether this machine can build is read off its own settings: the
+    // system or an extra platform, every feature, and a free slot.
+    #[test]
+    fn this_machine_is_judged_by_its_settings() {
+        let settings: Vec<(String, String)> = [
+            ("system", "x86_64-linux"),
+            ("extra-platforms", "aarch64-linux i686-linux"),
+            ("system-features", "kvm"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
+        let here = |system, features: &[&str], slots| {
+            let mut question = question(system, features);
+            question.free_slots_here = slots;
+            here(&settings, &question)
+        };
+
+        assert!(here("x86_64-linux", &["kvm"], 1) == Here::Now);
+        assert!(here("aarch64-linux", &[], 1) == Here::Now);
+        assert!(here("x86_64-linux", &[], 0) == Here::Cannot);
+        assert!(here("aarch64-darwin", &[], 1) == Here::Cannot);
+        assert!(here("x86_64-linux", &["big-parallel"], 1) == Here::Cannot);
     }
 }
