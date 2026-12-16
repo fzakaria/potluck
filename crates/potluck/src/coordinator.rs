@@ -68,7 +68,11 @@ impl Coordinator {
                 let started = time::Instant::now();
                 match session(&account, &events, &mut asked, &mut said).await {
                     Ok(Ended::NobodyAsks) => return,
-                    Err(error) => eprintln!("lost {}: {error:#}", account.server),
+                    Err(error) => eprintln!(
+                        "no connection to {}: {}. Trying again.",
+                        account.server,
+                        reason(&error)
+                    ),
                 }
 
                 if started.elapsed() > LONGEST_RETRY {
@@ -136,7 +140,10 @@ async fn session(
     let ToMachine::Welcome { .. } = receive(&mut socket).await? else {
         bail!("expected a welcome");
     };
-    let _ = events.send(Event::Connected);
+    // Only whoever stays connected listens for events.
+    if events.send(Event::Connected).is_ok() {
+        eprintln!("connected to {}", account.server);
+    }
 
     let mut waiting: HashMap<u64, oneshot::Sender<Answer>> = HashMap::new();
     let mut next = 0;
@@ -162,6 +169,26 @@ async fn session(
         }
     }
 }
+
+/// Why a connection ended, in words. A server that restarts or a proxy
+/// that has had enough closes it without goodbye, which is nothing to
+/// worry about and has long messages.
+fn reason(error: &anyhow::Error) -> String {
+    let closed = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| CLOSED.contains(&error.kind()))
+    });
+    if closed || error.to_string().contains("without closing handshake") {
+        return "it was closed".into();
+    }
+    format!("{error:#}")
+}
+
+const CLOSED: [std::io::ErrorKind; 2] = [
+    std::io::ErrorKind::UnexpectedEof,
+    std::io::ErrorKind::ConnectionReset,
+];
 
 /// A coordinator lets everybody connect and asks for the key afterwards,
 /// so a 401 or a 403 is from a proxy in front of it.
@@ -202,7 +229,7 @@ fn text(message: &ToCoordinator) -> Result<Message> {
 /// Connect, ask one thing, and leave. Somebody is waiting for this, so
 /// the first thing that goes wrong is the answer.
 pub async fn ask_once(account: Account, question: Question) -> Result<Answer> {
-    let (events, _ignored) = mpsc::unbounded_channel();
+    let (events, _) = mpsc::unbounded_channel();
     let (asks, mut asked) = mpsc::channel(1);
     let (_says, mut said) = mpsc::unbounded_channel();
     let (sender, answer) = oneshot::channel();
@@ -231,6 +258,16 @@ pub async fn ask_once(account: Account, question: Question) -> Result<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A connection that ends without goodbye gets a short sentence, and any
+    // other trouble keeps its own words.
+    #[test]
+    fn a_closed_connection_is_said_shortly() {
+        let end = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "a long story");
+        let closed = anyhow::Error::from(tungstenite::Error::Io(end));
+        assert_eq!(reason(&closed), "it was closed");
+        assert_eq!(reason(&anyhow!("timed out")), "timed out");
+    }
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
