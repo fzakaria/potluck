@@ -28,6 +28,9 @@
     in
     {
       packages.${system} = {
+        # the tunnel and the build hook of spike (a)
+        tunnel = import ./nix/tunnel.nix { inherit pkgs; };
+
         hello = uncached pkgs.hello;
         hello-tab = uncached guestPkgs.hello;
 
