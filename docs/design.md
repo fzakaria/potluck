@@ -46,8 +46,9 @@ Asked in this order, for each build:
 
 The unit is a CPU-second on a reference machine. A worker measures the
 CPU time of a build and the coordinator multiplies it by the worker's
-speed, from a short benchmark when the worker joins. Without that
-factor an old machine would earn more than a fast one for the same build.
+speed, from a short benchmark. The worker runs it when it starts and
+every ten minutes, and goes by the best result, since a busy machine can
+only look slower than it is. Without that factor an old machine would earn more than a fast one for the same build.
 
 - The worker's owner gains it, the one who asked loses it.
 - Credit halves every week, debt too.

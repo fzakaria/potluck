@@ -94,6 +94,7 @@ pub async fn run(state: &State, options: Options) -> Result<()> {
     // What the coordinator says is for the worker.
     if let Some(worker) = worker {
         tokio::spawn(worker.clone().serve(endpoint.clone()));
+        tokio::spawn(worker.clone().keep_measuring());
         tokio::spawn(async move {
             while let Some(event) = happened.recv().await {
                 match event {

@@ -32,6 +32,10 @@ const EXPECT_POLL: Duration = Duration::from_millis(50);
 /// build, before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How often to measure the CPU's speed again. Once takes a quarter of a
+/// second of one CPU.
+const MEASURE_INTERVAL: Duration = Duration::from_secs(600);
+
 /// The code a connection is closed with. The reason travels as text.
 const CLOSE_CODE: u32 = 0;
 
@@ -112,6 +116,8 @@ fn memory_mib() -> Result<u64> {
 pub struct Worker {
     coordinator: Coordinator,
     offer: Arc<Offer>,
+    /// The best measured so far. The offer has the first one.
+    speed: Arc<Mutex<f64>>,
     jobs: Arc<Mutex<Jobs>>,
 }
 
@@ -127,6 +133,7 @@ impl Worker {
     pub fn new(coordinator: Coordinator, offer: Offer) -> Self {
         Self {
             coordinator,
+            speed: Arc::new(Mutex::new(offer.speed)),
             offer: Arc::new(offer),
             jobs: Arc::default(),
         }
@@ -136,13 +143,35 @@ impl Worker {
         self.jobs.lock().expect("the jobs are not poisoned")
     }
 
-    /// Tell the coordinator what there is to lend.
+    /// Tell the coordinator what there is to lend. It gives up a started
+    /// job that the offer does not name, so the jobs stay locked until the
+    /// offer is on its way.
     pub fn announce(&self) {
-        let running = self.jobs().running.keys().copied().collect();
+        let speed = *self.speed.lock().expect("the speed is not poisoned");
+        let jobs = self.jobs();
         self.coordinator.say(ToCoordinator::Offer(Offer {
-            running,
+            running: jobs.running.keys().copied().collect(),
+            speed,
             ..(*self.offer).clone()
         }));
+    }
+
+    /// Measure the speed again from time to time, and announce a better one.
+    pub async fn keep_measuring(self) {
+        loop {
+            time::sleep(MEASURE_INTERVAL).await;
+            let Ok(measured) = task::spawn_blocking(speed::measure).await else {
+                continue;
+            };
+            let better = speed::raise(
+                &mut self.speed.lock().expect("the speed is not poisoned"),
+                measured,
+            );
+            if better {
+                eprintln!("measured {measured:.2} of the reference speed");
+                self.announce();
+            }
+        }
     }
 
     pub fn expect(&self, job: JobId, client: EndpointId) {
@@ -201,10 +230,12 @@ impl Worker {
 
         let result = self.build(connection, send, recv, stopped).await;
 
-        self.jobs().running.remove(&job);
+        // In this order, or an offer could leave the job out before the
+        // coordinator knows that it ended.
         let cpu_seconds = *result.as_ref().unwrap_or(&0.0);
         self.coordinator
             .say(ToCoordinator::Ended { job, cpu_seconds });
+        self.jobs().running.remove(&job);
         result.map(|_| ())
     }
 
