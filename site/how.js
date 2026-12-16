@@ -63,7 +63,7 @@ function leave(owner) {
   seen.left = true;
   say(
     lost.length > 0
-      ? `${who(owner)} went home with ${list(lost.map(({ name }) => name))} half done. Nobody pays for that, and it starts over.`
+      ? `${who(owner)} went home in the middle of ${list(lost.map(({ name }) => name))}. That fails and costs nothing. Press nix build again.`
       : `${who(owner)} went home.`,
   );
   step(0);

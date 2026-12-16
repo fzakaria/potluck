@@ -24,17 +24,14 @@ export class Pool {
   }
 
   /**
-   * Somebody goes home. What others were building there stops, nobody
-   * pays for it, and it has to be built again. Gives those builds.
+   * Somebody goes home. What others were building there fails, because
+   * their Nix does not try again by itself, and nobody pays for it. Gives
+   * those builds.
    */
   leave(owner) {
+    const lost = this.builds.filter((build) => build.on === owner && build.owner !== owner);
     this.people = this.people.filter((person) => person.owner !== owner);
-    this.builds = this.builds.filter((build) => build.owner !== owner);
-    const lost = this.builds.filter((build) => build.on === owner);
-    for (const build of lost) {
-      build.on = null;
-      build.left = build.work;
-    }
+    this.builds = this.builds.filter((build) => build.owner !== owner && build.on !== owner);
     return lost;
   }
 

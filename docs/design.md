@@ -54,6 +54,7 @@ factor a tab would earn 16 times what a laptop does for the same build.
 - The queue is ordered by credit. Credit never refuses a build: if a
   machine is free, the member deepest in debt gets it.
 - A build lost because the worker left costs nothing, and earns nothing.
+  Nix reports it as failed and does not try again by itself.
 
 Being ready earns too: a tenth of what the free CPUs would earn by
 building, at that machine's speed. A server with 256 threads that

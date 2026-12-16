@@ -78,8 +78,9 @@ test("systems have to match", () => {
   assert.equal(pool.line().length, 1);
 });
 
-// Whoever leaves takes their own builds along. The others' start over.
-test("leaving loses what was half done", () => {
+// Whoever leaves takes their own builds along. What they were building for
+// others fails, and nobody pays.
+test("leaving fails what was half done", () => {
   const pool = new Pool();
   pool.join(machine("ada", 4));
   pool.join(machine("ben", 4));
@@ -88,8 +89,12 @@ test("leaving loses what was half done", () => {
   pool.tick(ONE_BUILD);
   const lost = pool.leave("ben");
   assert.deepEqual(
-    lost.map(({ name, left }) => [name, left]),
-    [["away", 2 * WORK]],
+    lost.map(({ name }) => name),
+    ["away"],
   );
-  assert.equal(pool.line().length, 1);
+  assert.deepEqual(
+    pool.builds.map(({ name }) => name),
+    ["home"],
+  );
+  assert.equal(pool.person("ada").credit, 0);
 });

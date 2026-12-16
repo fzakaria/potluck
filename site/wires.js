@@ -5,7 +5,7 @@ import { $, svg } from "./common.js";
 const BOX = { width: 122, height: 46 };
 const NODES = {
   coordinator: { x: 200, y: 34, title: "coordinator", under: "knows who is in" },
-  relay: { x: 200, y: 138, title: "relay", under: "run by n0" },
+  relay: { x: 200, y: 152, title: "relay", under: "run by n0" },
   cache: { x: 337, y: 34, title: "cache.nixos.org", under: "inputs" },
   yourRouter: { x: 63, y: 226, title: "your router", under: "lets calls out" },
   theirRouter: { x: 337, y: 226, title: "their router", under: "lets calls out" },
