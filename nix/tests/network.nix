@@ -6,7 +6,7 @@
 #
 # The relay speaks plain HTTP, without the QUIC service that tells a peer
 # its public address, so here every build stays relayed. Punching a hole
-# was measured between real NATs instead (docs/milestone-0.md).
+# was measured between real NATs instead (docs/design.md).
 {
   pkgs,
   self,
@@ -46,7 +46,16 @@ rec {
       relayPort
       serverPort
     ];
+    # Somebody with no service, who uses the program as it is.
+    users.users.zoe = {
+      isNormalUser = true;
+      extraGroups = [ "wheel" ];
+    };
+    security.sudo.wheelNeedsPassword = false;
+    nix.settings.trusted-users = [ "zoe" ];
+    nix.settings.substituters = lib.mkForce [ ];
     environment.systemPackages = [
+      self.packages.${pkgs.stdenv.hostPlatform.system}.potluck
       pkgs.sqlite
       pkgs.jq
     ];

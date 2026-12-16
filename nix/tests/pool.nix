@@ -63,11 +63,46 @@ pkgs.testers.runNixOSTest {
         alice.wait_until_succeeds("potluck status | grep 'alice: online'")
         bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs, 1 builds at once'")
 
+    with subtest("a second machine joins as alice, and not as somebody new"):
+        link = alice.succeed("potluck open").strip()
+        second = "potluck --state /tmp/second --socket /tmp/none"
+        alice.succeed(f"{second} join {link} | grep \"This machine is alice's now\"")
+        alice.succeed(f"{second} status | grep -x alice")
+        alice.fail(f"{second} join {link}")
+
     with subtest("a build runs on the friend's machine, and its output comes back"):
         out = alice.succeed(f"{BUILD} --argstr name hello 2>/tmp/log").strip()
         alice.succeed("grep \"on 'bob (bob's)'\" /tmp/log")
         assert alice.succeed(f"cat {out}").strip() == "built"
         bob.succeed(f"test -e {out}")
+
+    with subtest("plain nix build uses the pool"):
+        alice.succeed("nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name plain")
+        bob.succeed("ls /nix/store | grep -- -plain$")
+
+    with subtest("without the module, a worker asks sudo and keeps its owner's key"):
+        zoe = "su - zoe -c"
+        public.succeed(f"{zoe} 'potluck join {invite} --as zoe'")
+        public.succeed(f"{zoe} 'POTLUCK_RELAY=${network.relayUrl} potluck worker --cpus 1 --memory 500M' >/tmp/worker 2>&1 &")
+        public.wait_until_succeeds(f"{zoe} 'potluck status' | grep 'lends 1 CPUs'", timeout=60)
+        public.succeed("systemctl show 'run-*.scope' -p MemoryMax | grep 524288000")
+        public.succeed("pkill -f 'potluck worker'")
+        # The question itself comes from the machine, so it is online.
+        public.wait_until_succeeds(f"{zoe} 'potluck status' | grep 'online, lends nothing'", timeout=60)
+
+    with subtest("without the module, potluck build needs nothing running"):
+        relay = "POTLUCK_RELAY=${network.relayUrl}"
+        arguments = "--max-jobs 0 --no-link -f ${network.builds} --argstr name"
+        public.succeed(f"{zoe} '{relay} potluck build {arguments} wrapped'")
+        bob.succeed("ls /nix/store | grep -- -wrapped$")
+
+    with subtest("without the module, plain nix build takes the hook as an option"):
+        potluck = "potluck --socket /tmp/potluck.sock"
+        public.succeed(f"{zoe} '{relay} {potluck} daemon' >/tmp/daemon 2>&1 &")
+        public.wait_for_file("/tmp/potluck.sock")
+        public.succeed(f"{zoe} 'nix --extra-experimental-features nix-command build {arguments} raw --option build-hook \"$(which potluck) --socket /tmp/potluck.sock hook\"'")
+        bob.succeed("ls /nix/store | grep -- -raw$")
+        public.succeed("pkill -f 'potluck.sock daemon'")
 
     with subtest("a build gets no more of the machine than was lent"):
         out = alice.succeed(f"{BUILD} --argstr name cores --argstr script 'echo $NIX_BUILD_CORES > $out' 2>/dev/null").strip()
@@ -96,6 +131,14 @@ pkgs.testers.runNixOSTest {
         alice.succeed("pkill -f 'argstr name slow'")
         bob.wait_until_fails("pgrep -f '[i] -lt 60000000'", timeout=30)
         alice.wait_until_succeeds("grep -- -waits$ /tmp/waits", timeout=30)
+
+    with subtest("a friend's machine goes away in the middle of a build"):
+        alice.execute(f"{BUILD} --argstr name lost --argstr script '{slow}' >/tmp/lost 2>&1 &")
+        alice.wait_until_succeeds("grep \"on 'bob\" /tmp/lost")
+        bob.succeed("systemctl kill --signal=KILL potluck")
+        alice.wait_until_fails("pgrep -f 'argstr name [l]ost'", timeout=120)
+        print("LOST:", alice.succeed("cat /tmp/lost"))
+        alice.wait_until_succeeds(f"timeout 30 {BUILD} --argstr name after", timeout=120)
 
     with subtest("the coordinator restarts, and everybody comes back"):
         public.succeed("systemctl restart potluck-server")

@@ -232,7 +232,7 @@ makeCode.addEventListener("click", async () => {
   const { code } = await api("code", {});
   $("bring").replaceChildren(
     html("p", { class: "small" }, "Run this on the machine. The code works once, for ten minutes."),
-    command(`${RUN} link ${location.origin}/code/${code}`),
+    command(`${RUN} join ${location.origin}/code/${code}`),
   );
 });
 $("bring").append(makeCode);

@@ -23,7 +23,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use coordinator::Account;
 use daemon::Request;
 use potluck_protocol::{Answer, JobId, Question, RelayUrl, Status};
-use state::{Pasted, State, is_root, machine_name};
+use state::{Kind, Pasted, SYSTEM_DIRECTORY, State, is_root, machine_name};
 use worker::Limits;
 
 /// Where the service listens.
@@ -61,23 +61,18 @@ enum Action {
         #[command(flatten)]
         join: Newcomer,
     },
-    /// Join a potluck.
+    /// Join a potluck with an invite, or add this machine to the ones
+    /// you have with a link from `potluck open` or from your page.
+    #[command(alias = "link")]
     Join {
-        /// The invite: a link, or the code at the end of one.
-        invite: String,
+        /// The link.
+        link: String,
         #[command(flatten)]
         join: Newcomer,
     },
-    /// Make this machine one more of yours. With no code, print one to
-    /// use on the other machine.
-    Link {
-        code: Option<String>,
-        #[arg(long, env = "POTLUCK_SERVER")]
-        server: Option<String>,
-    },
     /// Print the invites of your potlucks.
     Invite,
-    /// Print a link that signs a browser in as you.
+    /// Print a link that makes a browser or another machine yours.
     Open,
     /// Show your machines and potlucks.
     Status,
@@ -93,7 +88,7 @@ enum Action {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
     },
-    /// Take builds from the pool until stopped. Needs root.
+    /// Take builds from the pool until stopped. Asks sudo for root.
     Worker {
         #[command(flatten)]
         lend: Lend,
@@ -215,11 +210,14 @@ fn main() -> Result<()> {
             here.enter(&server, question)?;
             here.print_invites()
         }
-        Action::Join { invite, join } => {
-            let pasted = Pasted::parse(&invite)?;
-            let question = Question::Join {
-                invite: pasted.code,
-                member: join.name.or_else(user_name),
+        Action::Join { link, join } => {
+            let pasted = Pasted::parse(&link)?;
+            let question = match pasted.kind {
+                Kind::Invite => Question::Join {
+                    invite: pasted.code,
+                    member: join.name.or_else(user_name),
+                },
+                Kind::Code => Question::Link { code: pasted.code },
             };
             let server = pasted
                 .server
@@ -227,22 +225,6 @@ fn main() -> Result<()> {
                 .or_else(|| here.state().ok()?.server())
                 .context("paste the whole link, or say which coordinator with --server")?;
             here.enter(&server, question)
-        }
-        Action::Link { code: None, .. } => {
-            println!("On the other machine, within ten minutes:");
-            println!("  potluck link {}", here.make_link()?);
-            Ok(())
-        }
-        Action::Link {
-            code: Some(code),
-            server,
-        } => {
-            let pasted = Pasted::parse(&code)?;
-            let server = pasted
-                .server
-                .or(server)
-                .context("paste the whole link, or say which coordinator with --server")?;
-            here.enter(&server, Question::Link { code: pasted.code })
         }
         Action::Invite => here.print_invites(),
         Action::Open => {
@@ -262,10 +244,9 @@ fn main() -> Result<()> {
             arguments,
         } => here.build(prefer, relay, &arguments),
         Action::Worker { lend, relay } => {
-            ensure!(
-                is_root(),
-                "a worker builds in this machine's store, so it needs root: sudo potluck worker"
-            );
+            if !is_root() {
+                return Err(ask_for_root());
+            }
             apply_limits(&lend)?;
             let options = daemon::Options {
                 socket: here.socket.clone(),
@@ -306,8 +287,10 @@ struct Here {
 
 impl Here {
     fn state(&self) -> Result<State> {
-        // With a service here, the service's key is the machine's.
-        let has_service = Path::new(SYSTEM_SOCKET).parent().is_some_and(Path::exists);
+        // With a service here, the service's key is the machine's. The
+        // socket's directory says nothing: a worker that was stopped
+        // leaves one behind.
+        let has_service = Path::new(SYSTEM_DIRECTORY).exists();
         ensure!(
             self.state.is_some() || is_root() || !has_service,
             "potluck runs as a service here: use sudo"
@@ -353,7 +336,7 @@ impl Here {
         }
         println!("Sign a browser in:    potluck open");
         println!("Build with the pool:  potluck build nixpkgs#hello");
-        println!("Lend this machine:    sudo potluck worker");
+        println!("Lend this machine:    potluck worker");
         Ok(())
     }
 
@@ -458,6 +441,35 @@ fn user_name() -> Option<String> {
     env::var("SUDO_USER").or_else(|_| env::var("USER")).ok()
 }
 
+/// Start again under sudo, which asks for the password. A worker builds
+/// in this machine's store. Gives back only what went wrong.
+fn ask_for_root() -> anyhow::Error {
+    let again = || -> Result<std::convert::Infallible> {
+        eprintln!("A worker builds in this machine's Nix store, so it runs as root.");
+        // sudo drops the environment, and some options come from there.
+        let options = env::vars_os().filter(|(name, _)| {
+            name.to_str()
+                .is_some_and(|name| name.starts_with("POTLUCK_"))
+        });
+        let mut command = Command::new("sudo");
+        command.arg("env");
+        for (name, value) in options {
+            let mut pair = name;
+            pair.push("=");
+            pair.push(value);
+            command.arg(pair);
+        }
+        let error = command
+            .arg(env::current_exe()?)
+            .args(env::args_os().skip(1))
+            .exec();
+        Err(error).context("starting sudo")
+    };
+    match again() {
+        Err(error) => error,
+    }
+}
+
 /// Start again in a scope of systemd's that has the limits, so that they
 /// hold for every build and for all builds together.
 fn apply_limits(lend: &Lend) -> Result<()> {
@@ -476,7 +488,8 @@ fn apply_limits(lend: &Lend) -> Result<()> {
     }
     let error = command
         .arg("--")
-        .args(env::args_os())
+        .arg(env::current_exe()?)
+        .args(env::args_os().skip(1))
         .env(LIMITED, "1")
         .exec();
     Err(error).context("starting systemd-run, which holds a worker to its limits")

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use potluck_protocol::SecretKey;
 
 /// Where the service keeps its state.
-const SYSTEM_DIRECTORY: &str = "/var/lib/potluck";
+pub const SYSTEM_DIRECTORY: &str = "/var/lib/potluck";
 
 const KEY_FILE: &str = "key";
 const SERVER_FILE: &str = "server";
@@ -80,8 +80,9 @@ impl State {
 }
 
 fn root_directory() -> PathBuf {
+    // A service makes this directory before its machine has joined.
     let system = PathBuf::from(SYSTEM_DIRECTORY);
-    if system.join(SERVER_FILE).exists() {
+    if system.exists() {
         return system;
     }
 
@@ -126,10 +127,21 @@ pub fn machine_name() -> String {
         .unwrap_or_else(|_| "machine".into())
 }
 
-/// An invite or a code, as it was pasted: the whole link, or only the
-/// last part of it.
+/// What a link is for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Makes somebody new a member.
+    Invite,
+    /// Makes this machine one more of a member's.
+    Code,
+}
+
+/// A link, as it was pasted. Only an invite is also taken without the
+/// rest of its link.
+#[derive(Debug)]
 pub struct Pasted {
     pub server: Option<String>,
+    pub kind: Kind,
     pub code: String,
 }
 
@@ -139,16 +151,20 @@ impl Pasted {
         let Some((scheme, rest)) = text.split_once("://") else {
             return Ok(Self {
                 server: None,
+                kind: Kind::Invite,
                 code: text.into(),
             });
         };
 
         let parts: Vec<&str> = rest.split('/').collect();
-        let [host, _, code] = parts[..] else {
-            bail!("{text} does not look like an invite or a code");
+        let (host, kind, code) = match parts[..] {
+            [host, "join", code] => (host, Kind::Invite, code),
+            [host, "code", code] => (host, Kind::Code, code),
+            _ => bail!("{text} is neither an invite nor a link from `potluck open`"),
         };
         Ok(Self {
             server: Some(format!("{scheme}://{host}")),
+            kind,
             code: code.into(),
         })
     }
@@ -165,11 +181,22 @@ mod tests {
         let link = Pasted::parse("https://potluck.example/join/club-abc/\n").unwrap();
         assert_eq!(link.server.as_deref(), Some("https://potluck.example"));
         assert_eq!(link.code, "club-abc");
+        assert_eq!(link.kind, Kind::Invite);
 
         let code = Pasted::parse("club-abc").unwrap();
         assert!(code.server.is_none());
         assert_eq!(code.code, "club-abc");
 
         assert!(Pasted::parse("https://potluck.example").is_err());
+        assert!(Pasted::parse("https://potluck.example/p/club").is_err());
+    }
+
+    // `join` takes two kinds of link: an invite makes a new member, and a
+    // code makes the machine an existing member's. The path tells which.
+    #[test]
+    fn a_code_is_told_from_an_invite() {
+        let code = Pasted::parse("https://potluck.example/code/abc").unwrap();
+        assert_eq!(code.kind, Kind::Code);
+        assert_eq!(code.code, "abc");
     }
 }

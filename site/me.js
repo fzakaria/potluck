@@ -96,7 +96,7 @@ $("make-code").addEventListener("click", async () => {
     html("p", { class: "small" }, "Or open the link in the other browser:"),
     command(link),
     html("p", { class: "small" }, "On a machine, run:"),
-    command(`${RUN} link ${link}`),
+    command(`${RUN} join ${link}`),
   );
 });
 
