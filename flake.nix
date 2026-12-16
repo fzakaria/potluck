@@ -31,6 +31,14 @@
         # the tunnel and the build hook of spike (a)
         tunnel = import ./nix/tunnel.nix { inherit pkgs; };
 
+        # the worker, as a script that writes its OCI image to stdout
+        worker-image = import ./nix/worker-image.nix {
+          inherit pkgs;
+          inherit (self.packages.${system}) tunnel;
+          guestPkgs = pkgs;
+          architecture = "amd64";
+        };
+
         hello = uncached pkgs.hello;
         hello-tab = uncached guestPkgs.hello;
 
