@@ -53,6 +53,8 @@ pkgs.testers.runNixOSTest {
     public.wait_for_open_port(3340)
     for machine in [bea, carl, dora]:
         machine.wait_for_unit("multi-user.target")
+        # Not before its router is up.
+        machine.wait_until_succeeds("ping -c 1 -W 2 ${network.homeAddress 1}", timeout=120)
 
     out = dora.succeed(f"potluck create Club --as dora --server {SERVER}")
     invite = out.strip().splitlines()[-1].split(": ")[1]

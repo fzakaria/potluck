@@ -50,8 +50,9 @@ pkgs.testers.runNixOSTest {
     bob.wait_for_unit("multi-user.target")
 
     with subtest("the two homes cannot reach each other"):
-        alice.succeed("ping -c 1 ${network.homeAddress 1}")
-        bob.succeed("ping -c 1 ${network.homeAddress 1}")
+        # Not before the routers are up.
+        alice.wait_until_succeeds("ping -c 1 -W 2 ${network.homeAddress 1}", timeout=120)
+        bob.wait_until_succeeds("ping -c 1 -W 2 ${network.homeAddress 1}", timeout=120)
         alice.fail("ping -c 1 -W 2 ${network.homeAddress bobVlan}")
         bob.fail("ping -c 1 -W 2 ${network.homeAddress aliceVlan}")
 
