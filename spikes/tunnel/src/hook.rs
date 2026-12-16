@@ -27,6 +27,12 @@ use clap::{Args, ValueEnum};
 /// The setting that names the remote machines.
 const BUILDERS: &str = "builders";
 
+/// The setting that lets a remote machine fetch a build's inputs from
+/// its own substituters. Nix has it off, and then the client uploads
+/// every input, the compiler included.
+const BUILDERS_USE_SUBSTITUTES: &str = "builders-use-substitutes";
+const ENABLED: &str = "true";
+
 /// What nix-daemon calls a question.
 const TRY: &str = "try";
 
@@ -325,7 +331,11 @@ fn write_settings(
     builders: &str,
 ) -> Result<()> {
     for (name, value) in settings {
-        let value = if name == BUILDERS { builders } else { value };
+        let value = match name.as_str() {
+            BUILDERS => builders,
+            BUILDERS_USE_SUBSTITUTES => ENABLED,
+            _ => value,
+        };
         write_number(output, 1)?;
         write_string(output, name)?;
         write_string(output, value)?;
@@ -428,6 +438,30 @@ mod tests {
         assert_eq!(read.system, "x86_64-linux");
         assert_eq!(read.features.len(), 2);
         assert!(read_question(&mut [].as_slice()).unwrap().is_none());
+    }
+
+    // Nix's hook is told the one machine, and told to let that machine
+    // fetch inputs itself, whatever the person's own settings say. Every
+    // other setting passes through unchanged.
+    #[test]
+    fn settings_are_replaced_for_the_worker() {
+        let settings: Vec<(String, String)> = [
+            ("builders", "@/etc/nix/machines"),
+            ("builders-use-substitutes", "false"),
+            ("cores", "4"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
+
+        let mut bytes = Vec::new();
+        write_settings(&mut bytes, &settings, "the-machine").unwrap();
+
+        let values: Vec<String> = read_settings(&mut bytes.as_slice())
+            .unwrap()
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(values, ["the-machine", "true", "4"]);
     }
 
     /// A pool of one machine, whose busy mark is in a directory of the
