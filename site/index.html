@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Potluck pool page</title>
+    <meta
+      name="claude:search"
+      content="A design mock-up of the live page of a Potluck, a small club that pools its machines into one Nix remote builder. It shows each machine as a pot on a table, the build graph with who builds what, the queue ordered by credit, and a leaderboard of CPU hours brought and eaten. All names and numbers are examples."
+    />
+    <link rel="icon" href="mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site.css" />
+  </head>
+  <body>
+    <main>
+      <p class="mock"><b>Mock-up.</b> Every name and number on this page is an example.</p>
+
+      <header class="brand">
+        <a class="name" href="#top"><img src="mark.svg" alt="" /> potluck</a>
+        <span class="pool">the <b>sunday-builders</b> potluck</span>
+      </header>
+
+      <!-- The table: every machine is a pot. -->
+      <section class="table" id="top">
+        <div class="pitch">
+          <h1>Bring a machine, share the builds</h1>
+          <p class="lede">
+            Everybody's machines are one Nix remote builder. Lend CPU time while you are away, and
+            your own builds move up the queue when you are back.
+          </p>
+        </div>
+        <ul class="pots" id="pots" aria-label="The machines in this potluck"></ul>
+        <p class="key">
+          A bigger pot has more cores. Steam means it is building. The teacups are browser tabs.
+        </p>
+      </section>
+
+      <section class="pair">
+        <div class="panel">
+          <h2>On the stove</h2>
+          <p class="small">
+            <b id="graph-owner"></b> asked for <code id="graph-root"></code>. The graph runs from
+            what is needed first, on the left, to what was asked for.
+          </p>
+          <div class="scroll" tabindex="0" role="region" aria-label="The build graph">
+            <svg id="graph" role="img" aria-label="Derivations, and the machine that builds each"></svg>
+          </div>
+          <ul class="legend">
+            <li><i class="dot done"></i> done</li>
+            <li><i class="dot building"></i> building</li>
+            <li><i class="dot waiting"></i> waiting for inputs</li>
+          </ul>
+        </div>
+
+        <div class="stack">
+          <div class="panel tab">
+            <h2>Bring a tab</h2>
+            <p>
+              No machine to spare? Leave this page open. It boots a small Linux in the tab and takes
+              the small aarch64 builds.
+            </p>
+            <button class="button" id="bring" type="button" aria-pressed="false">
+              Start cooking in this tab
+            </button>
+            <p class="small" id="bring-status" aria-live="polite">
+              Uses 2 cores and up to 1 GB of memory until you close the tab.
+            </p>
+          </div>
+          <div class="panel">
+            <h2>Next in line</h2>
+            <p class="small">When a pot is free, the member with the most credit goes first.</p>
+            <ol class="queue" id="queue"></ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Who brought what</h2>
+        <p class="small">
+          CPU hours in the last seven days. Credit is what you brought less what you ate, and half of
+          it fades every week. Builds on your own machines count for neither.
+        </p>
+        <ol class="board" id="board"></ol>
+        <p class="awards" id="awards"></p>
+      </section>
+
+      <section class="panel join">
+        <h2>Pull up a chair</h2>
+        <p>An invite is one command. Your key is your name here, so there is no account to make.</p>
+        <pre><code>$ nix run github:fzakaria/potluck -- join sunday-builders-7fq2-mk9d</code></pre>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+    <script src="example.js"></script>
+    <script src="site.js"></script>
+  </body>
+</html>

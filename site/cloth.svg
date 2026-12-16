@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="284" viewBox="0 0 32 284">
+  <!-- One check of the cloth, at the height where a row's pots stand. -->
+  <g fill="#3f6fb5" fill-opacity=".3">
+    <rect y="140" width="16" height="36"/>
+    <rect y="158" width="32" height="18"/>
+  </g>
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A pot on a checked tablecloth, with a lambda for what is cooking.
+       The mark is Potluck's own: the Nix snowflake may not be altered,
+       so no part of the snowflake is in it. -->
+  <defs>
+    <clipPath id="tile"><rect width="64" height="64" rx="14"/></clipPath>
+    <pattern id="cloth" width="16" height="16" patternUnits="userSpaceOnUse">
+      <rect width="16" height="16" fill="#eaf1fb"/>
+      <rect width="8" height="16" fill="#3f6fb5" opacity=".5"/>
+      <rect width="16" height="8" fill="#3f6fb5" opacity=".5"/>
+    </pattern>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="64" height="64" fill="#1c2f55"/>
+    <rect y="46" width="64" height="18" fill="url(#cloth)"/>
+  </g>
+  <g fill="none" stroke="#eaf1fb" stroke-width="2.6" stroke-linecap="round" opacity=".85">
+    <path d="M24 15c-2.5-3 2.5-5 0-8M32 14c-2.5-3 2.5-6 0-9M40 15c-2.5-3 2.5-5 0-8"/>
+  </g>
+  <g>
+    <path d="M9 32h6M49 32h6" stroke="#b8352b" stroke-width="5" stroke-linecap="round"/>
+    <path d="M14 27h36v17a9 9 0 0 1-9 9H23a9 9 0 0 1-9-9z" fill="#d9473b"/>
+    <path d="M14 27h36v5H14z" fill="#b8352b"/>
+    <path d="M14.5 25.500a17.500 7.500 0 0 1 35 0z" fill="#e8685c"/>
+    <circle cx="32" cy="18.500" r="2.600" fill="#f6c453"/>
+  </g>
+  <path d="M27.500 35.500h3.200l6.300 14M32.200 41l-4.900 8.500" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

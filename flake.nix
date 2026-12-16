@@ -63,6 +63,9 @@
 
         tabc = tabc.packages.${system}.tabc;
 
+        # a mock-up of the live page, with example data
+        site = import ./nix/site.nix { inherit pkgs; };
+
         # the relay both sides of the VM test meet on
         iroh-relay = import ./nix/iroh-relay.nix { inherit pkgs; };
       };
