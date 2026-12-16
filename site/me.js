@@ -1,0 +1,107 @@
+import { $, ago, api, command, cpuTime, credit, html, live, RUN, UNAUTHORIZED } from "./common.js";
+
+const MIB_PER_GIB = 1024;
+
+function machineRow(machine) {
+  const { key, name, offer, online, paused, building, seen } = machine;
+  const size = offer && `${offer.cpus} cores, ${Math.round(offer.memory_mib / MIB_PER_GIB)} GB`;
+  const lent = offer && `${size}, ${offer.slots} at once, ${offer.systems.join(" and ")}`;
+  const state = !online
+    ? `offline, last seen ${ago(Date.now() / 1000 - seen)}`
+    : paused
+      ? "paused"
+      : !offer
+        ? "online, sends builds and takes none"
+        : building.length > 0
+          ? `building ${building.join(", ")}`
+          : "ready";
+
+  const pause = html(
+    "button",
+    { type: "button", class: "quiet", click: () => api("machine/pause", { key, paused: !paused }) },
+    paused ? "Resume" : "Pause",
+  );
+  return html(
+    "li",
+    {},
+    html("i", { class: `light ${online ? (paused ? "paused" : "on") : "off"}` }),
+    html("div", {}, html("b", {}, name), html("span", {}, state), lent && html("span", {}, lent)),
+    html(
+      "div",
+      { class: "actions" },
+      (offer || paused) && pause,
+      sure("Remove", () => api("machine/remove", { key })),
+    ),
+  );
+}
+
+/** A button that asks once more before it acts. */
+function sure(label, act) {
+  const button = html("button", { type: "button", class: "quiet" }, label);
+  button.addEventListener("click", () => {
+    if (button.dataset.sure) {
+      act();
+      return;
+    }
+    button.dataset.sure = "yes";
+    button.textContent = `${label}, really?`;
+  });
+  return button;
+}
+
+async function draw() {
+  const me = await api("me");
+  $("name").textContent = me.name;
+
+  const ready = me.machines.filter(({ offer, paused }) => offer && !paused);
+  const cpus = ready.reduce((sum, { offer }) => sum + offer.cpus, 0);
+  const memory = ready.reduce((sum, { offer }) => sum + offer.memory_mib, 0) / MIB_PER_GIB;
+  $("capacity").textContent =
+    ready.length === 0
+      ? "None of your machines is taking builds."
+      : `You are lending ${cpus} cores and ${Math.round(memory)} GB on ${ready.length} machine${ready.length > 1 ? "s" : ""}.`;
+
+  $("machines").replaceChildren(
+    ...(me.machines.length > 0
+      ? me.machines.map(machineRow)
+      : [html("li", { class: "small" }, "None yet. Make a code below and use it on a machine.")]),
+  );
+
+  const cells = (tag, ...values) => html("tr", {}, ...values.map((value) => html(tag, {}, value)));
+  $("potlucks").replaceChildren(
+    cells("th", "Potluck", "Built for others", "Ready", "Others built", "Credit"),
+    ...me.potlucks.map((one) =>
+      cells(
+        "td",
+        html("a", { href: `/p/${one.slug}` }, one.name),
+        cpuTime(one.brought),
+        cpuTime(one.standby),
+        cpuTime(one.eaten),
+        credit(one.credit),
+      ),
+    ),
+  );
+}
+
+$("make-code").addEventListener("click", async () => {
+  const { code } = await api("code", {});
+  const link = `${location.origin}/code/${code}`;
+  $("new-code").replaceChildren(
+    html("p", { class: "small" }, "On a machine:"),
+    command(`${RUN} link ${link}`),
+    html("p", { class: "small" }, "Or open this in another browser:"),
+    command(link),
+  );
+});
+
+try {
+  await draw();
+  $("known").hidden = false;
+  live(draw);
+} catch (error) {
+  if (error.status !== UNAUTHORIZED) {
+    throw error;
+  }
+  $("stranger").hidden = false;
+  $("open-command").append(command(`${RUN} open`));
+}

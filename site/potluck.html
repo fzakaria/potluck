@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>A potluck</title>
+    <meta name="description" content="The live page of a potluck." />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <script type="module" src="/potluck.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
+        <span class="pool" id="where"></span>
+      </header>
+
+      <section class="table">
+        <div class="pitch">
+          <h1 id="title">&nbsp;</h1>
+          <p class="lede" id="summary"></p>
+        </div>
+        <ul class="pots" id="pots" aria-label="The machines in this potluck"></ul>
+        <p class="key" id="key">
+          A bigger pot has more cores, steam means it is building, and a teacup is a browser tab.
+        </p>
+      </section>
+
+      <section class="pair">
+        <div class="panel">
+          <h2>On the stove</h2>
+          <p class="small" id="graph-note"></p>
+          <div class="scroll" tabindex="0" role="region" aria-label="The build graph">
+            <svg
+              id="graph"
+              role="img"
+              aria-label="Derivations, and the machine that builds each"
+            ></svg>
+          </div>
+          <ul class="legend" id="legend">
+            <li><i class="dot done"></i> built</li>
+            <li><i class="dot building"></i> building</li>
+            <li><i class="dot waiting"></i> waiting for a machine</li>
+            <li><i class="dot failed"></i> failed</li>
+          </ul>
+        </div>
+        <div class="stack">
+          <div class="panel">
+            <h2>Next in line</h2>
+            <p class="small" id="queue-note"></p>
+            <ol class="queue" id="queue"></ol>
+          </div>
+          <div class="panel">
+            <h2>Bring something</h2>
+            <div id="bring"></div>
+            <p class="small">No machine to spare? <a href="/tab">Bring a browser tab</a>.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Who brought what</h2>
+        <p class="small">
+          CPU time in the last seven days. The number on the right is credit: whoever has the most
+          goes first when machines are short.
+        </p>
+        <ol class="board" id="board"></ol>
+        <p class="awards" id="awards"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Invite somebody</h2>
+        <p class="small">Anybody with this link can join, and can build on your machines.</p>
+        <div id="invite"></div>
+        <p id="rotate-row" hidden>
+          <button type="button" class="quiet" id="rotate">Change the link</button>
+          <span class="small">The old link stops working. Members stay in.</span>
+        </p>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>An invite to a potluck</title>
+    <meta name="description" content="Join a pool of Nix builders." />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <script type="module" src="/join.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
+        <span class="pool" id="where"></span>
+      </header>
+
+      <section class="panel narrow">
+        <h1 id="title">An invite</h1>
+        <p class="lede" id="about" aria-live="polite">Looking it up.</p>
+        <form id="join" hidden>
+          <label class="newcomer"
+            >What should people call you?
+            <input name="member" required maxlength="40" autocomplete="nickname"
+          /></label>
+          <button class="button">Join</button>
+        </form>
+        <details id="terminal" hidden>
+          <summary>Join from a terminal instead</summary>
+          <div id="command"></div>
+        </details>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+  </body>
+</html>

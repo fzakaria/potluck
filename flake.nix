@@ -22,6 +22,8 @@
       # A tab's guest is aarch64 on every host.
       guestPkgs = nixpkgs.legacyPackages.aarch64-linux;
 
+      rust = import ./nix/rust.nix { inherit pkgs; };
+
       # GNU hello under a name the binary cache does not have, so that
       # asking for it is asking for a build.
       uncached = hello: hello.overrideAttrs { pname = "potluck-hello"; };
@@ -63,20 +65,42 @@
 
         tabc = tabc.packages.${system}.tabc;
 
-        # a mock-up of the live page, with example data
+        # the coordinator of every potluck
+        potluck-server = rust {
+          crate = "potluck-server";
+          description = "The coordinator of every potluck, and their pages";
+          buildInputs = [ pkgs.sqlite ];
+        };
+
+        # the pages
         site = import ./nix/site.nix { inherit pkgs; };
+
+        # puts the coordinator and its pages on a machine over ssh
+        deploy = import ./nix/deploy.nix {
+          inherit pkgs;
+          inherit (self.packages.${system}) site;
+          server = self.packages.${system}.potluck-server;
+        };
 
         # the relay both sides of the VM test meet on
         iroh-relay = import ./nix/iroh-relay.nix { inherit pkgs; };
       };
 
-      # `nix run .#reload`: does a tab's store survive a reload?
-      apps.${system}.reload = {
-        type = "app";
-        program = "${pkgs.writeShellScript "potluck-reload" ''
-          exec ${pkgs.python3}/bin/python3 ${./spikes/tab/reload}/serve.py \
-            ${./spikes/tab/reload} ${tabc.packages.${system}.share}/unkernel ${pkgs.chromium}/bin/chromium
-        ''}";
+      apps.${system} = {
+        # `nix run .#deploy -- <ssh host> <url>`
+        deploy = {
+          type = "app";
+          program = pkgs.lib.getExe self.packages.${system}.deploy;
+        };
+
+        # `nix run .#reload`: does a tab's store survive a reload?
+        reload = {
+          type = "app";
+          program = "${pkgs.writeShellScript "potluck-reload" ''
+            exec ${pkgs.python3}/bin/python3 ${./spikes/tab/reload}/serve.py \
+              ${./spikes/tab/reload} ${tabc.packages.${system}.share}/unkernel ${pkgs.chromium}/bin/chromium
+          ''}";
+        };
       };
 
       checks.${system} = {

@@ -99,6 +99,9 @@ async fn main() -> Result<()> {
         .layer(header("cross-origin-opener-policy", "same-origin"))
         .layer(header("cross-origin-embedder-policy", "require-corp"))
         .layer(header("referrer-policy", "no-referrer"))
+        // Every file in the Nix store is from 1970, so a browser that
+        // asked whether a page is newer would be told no for ever.
+        .layer(header("cache-control", "no-store"))
         .with_state(app);
 
     let listener = TcpListener::bind(cli.listen).await?;

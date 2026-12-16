@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your machines on Potluck</title>
+    <meta name="description" content="Your machines and what they contributed." />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <script type="module" src="/me.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
+        <span class="pool" id="where"></span>
+      </header>
+
+      <section class="panel" id="stranger" hidden>
+        <h1>Who are you?</h1>
+        <p class="lede">
+          This browser is not signed in. Open an invite, <a href="/">start a potluck</a>, or on a
+          machine that is already in one, run:
+        </p>
+        <div id="open-command"></div>
+      </section>
+
+      <div id="known" class="sections" hidden>
+        <section>
+          <h1 id="name"></h1>
+          <p class="lede" id="capacity"></p>
+        </section>
+        <section class="panel">
+          <h2>Your machines</h2>
+          <ul class="rows" id="machines"></ul>
+        </section>
+        <section class="pair even">
+          <div class="panel">
+            <h2>Add a machine or a phone</h2>
+            <p class="small">What it earns is yours. A code works once, for ten minutes.</p>
+            <button class="button" type="button" id="make-code">Make a code</button>
+            <div id="new-code" aria-live="polite"></div>
+          </div>
+          <div class="panel">
+            <h2>Lend this tab</h2>
+            <p class="small">It takes small aarch64 builds for as long as the tab is open.</p>
+            <a class="button" href="/tab">Bring a tab</a>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>Your potlucks</h2>
+          <p class="small">CPU time in the last seven days, as if on one reference machine.</p>
+          <div class="scroll"><table id="potlucks"></table></div>
+        </section>
+      </div>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+  </body>
+</html>
