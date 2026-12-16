@@ -379,6 +379,10 @@ header.brand img {
   stroke: var(--muted);
 }
 
+.node .progress {
+  fill: var(--accent);
+}
+
 .node .title {
   fill: var(--ink);
   font-size: 13.5px;
@@ -444,6 +448,10 @@ header.brand img {
   margin-block: 14px;
 }
 
+.tick .hint {
+  font-size: 14px;
+}
+
 .tick input {
   width: 16px;
   height: 16px;
@@ -458,7 +466,6 @@ header.brand img {
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 14px;
   text-decoration: underline dotted var(--muted);
   text-underline-offset: 4px;
   cursor: default;
@@ -476,6 +483,8 @@ header.brand img {
   color: var(--ink);
   box-shadow: 0 6px 24px rgb(10 14 22 / 0.18);
   font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
 }
 
 .note p + p {

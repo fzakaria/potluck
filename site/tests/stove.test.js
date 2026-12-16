@@ -23,20 +23,20 @@ const done = (name, more) => job(name, { ended: NOW - 5, outcome: "built", cost:
 const waiting = (name) => ({ derivation: name, name, member: "ben", inputs: [], since: NOW });
 const many = (make, prefix) =>
   Array.from({ length: GRAPH_LIMIT * 2 }, (_, index) => make(`${prefix}${index}`));
-const names = ({ nodes }) => nodes.map(({ id }) => id);
+const names = (nodes) => nodes.map(({ id }) => id);
 
 // A long queue and many finished builds are there. What runs is drawn
-// first, then what waits, and the rest is counted.
+// first, then what waits, and the rest is left out.
 test("a busy potluck shows what runs", () => {
-  const picked = pick(
-    { now: NOW, queue: many(waiting, "w"), jobs: [...many(done, "d"), job("running")] },
-    () => "red",
-  );
+  const picked = pick({
+    now: NOW,
+    queue: many(waiting, "w"),
+    jobs: [...many(done, "d"), job("running")],
+  });
 
-  assert.equal(picked.nodes.length, GRAPH_LIMIT);
+  assert.equal(picked.length, GRAPH_LIMIT);
   assert.equal(names(picked)[0], "running");
   assert.equal(names(picked)[1], "w0");
-  assert.equal(picked.left, 4 * GRAPH_LIMIT + 1 - GRAPH_LIMIT);
 });
 
 // An old build is gone, and one that was tried twice is drawn once, as
@@ -47,16 +47,15 @@ test("finished builds leave after a while", () => {
     done("twice", { outcome: "failed" }),
     done("old", { ended: NOW - HOUR }),
   ];
-  const picked = pick({ now: NOW, queue: [], jobs }, () => "red");
+  const picked = pick({ now: NOW, queue: [], jobs });
 
   assert.deepEqual(names(picked), ["twice"]);
-  assert.equal(picked.nodes[0].state, "done");
-  assert.equal(picked.left, 0);
+  assert.equal(picked[0].state, "done");
 });
 
 // A line needs both its ends on the page.
 test("needs name only what is drawn", () => {
   const jobs = [done("app", { inputs: ["lib", "elsewhere"] }), done("lib")];
-  const picked = pick({ now: NOW, queue: [], jobs }, () => "red");
-  assert.deepEqual(picked.nodes.find(({ id }) => id === "app").needs, ["lib"]);
+  const picked = pick({ now: NOW, queue: [], jobs });
+  assert.deepEqual(picked.find(({ id }) => id === "app").needs, ["lib"]);
 });

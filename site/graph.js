@@ -41,7 +41,7 @@ function columns(nodes, byId) {
 
 /**
  * Draw `nodes` into the SVG element `into`. A node is
- * `{ id, title, under, state, colour, needs }`, and `needs` names only
+ * `{ id, title, under, state, needs }`, and `needs` names only
  * nodes that are in the list. A press on a node calls `open` with its id.
  */
 export function drawGraph(into, nodes, open) {
@@ -124,7 +124,6 @@ export function drawGraph(into, nodes, open) {
           width: 36,
           height: NODE.bar,
           rx: 2,
-          fill: node.colour,
           class: "progress",
         }),
     );

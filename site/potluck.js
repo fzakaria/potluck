@@ -11,6 +11,7 @@ import {
   lastPart,
   listing,
   listingBox,
+  noted,
   live,
   install,
   seat,
@@ -243,14 +244,10 @@ async function draw() {
   );
 
   // The graph.
-  const { nodes, left } = pick(pool, colourOf);
+  const nodes = pick(pool);
   $("graph").toggleAttribute("hidden", nodes.length === 0);
   $("legend").hidden = nodes.length === 0;
-  const rest = left > 0 ? " Older ones are left out." : "";
-  $("graph-note").textContent =
-    nodes.length === 0
-      ? "Nothing in the last half hour. Builds show up here as they start."
-      : `Under way, waiting, or over in the last half hour. Lines lead from a build to what needs it.${rest}`;
+  $("graph-note").hidden = nodes.length > 0;
   drawGraph($("graph"), nodes, showBuild);
 
   // The queue.
@@ -305,6 +302,13 @@ async function draw() {
   $("listing").querySelector("input").checked = pool.listing === "listed";
 }
 
+$("stove").replaceChildren(
+  ...noted(
+    "On the stove",
+    "Builds that are under way, waiting for a machine, or finished in the last half hour. When there are many, the oldest are left out.",
+    "Press a build to see more about it.",
+  ),
+);
 $("listing").append(
   listingBox({
     change: ({ target }) => api(`${path}/listing`, { listing: listing(target.checked) }),

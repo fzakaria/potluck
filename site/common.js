@@ -79,22 +79,15 @@ const NOTE_GAP = 6;
 const NOTE_MARGIN = 12;
 
 /**
- * The box that puts a potluck on the public list. Its words open a note
- * that says what strangers then see, which is all the server gives out.
+ * Words that open a note when pressed, with a dotted line as the only
+ * sign of it. Gives the words and the note, to be put side by side.
  */
-export function listingBox(attributes) {
+export function noted(words, ...paragraphs) {
   const note = html(
     "div",
     { popover: "auto", class: "note" },
-    html(
-      "p",
-      {},
-      "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and how many builds they did this week in how much CPU time.",
-    ),
-    html("p", {}, "Nobody else sees people, machine names, builds or the invite."),
-    html("p", {}, "With only one or two of you, it does show when your machines are on."),
+    ...paragraphs.map((text) => html("p", {}, text)),
   );
-  const words = "Show in the public list";
   const open = html("button", { type: "button", class: "hint" }, words);
   open.popoverTargetElement = note;
   note.addEventListener("toggle", () => {
@@ -109,13 +102,25 @@ export function listingBox(attributes) {
     const wanted = fits ? below : top - NOTE_GAP - note.offsetHeight;
     note.style.top = `${within(wanted, clientHeight - note.offsetHeight)}px`;
   });
+  return [open, note];
+}
 
+/**
+ * The box that puts a potluck on the public list. Its note says what
+ * strangers then see, which is all the server gives out.
+ */
+export function listingBox(attributes) {
+  const words = "Show in the public list";
   return html(
     "div",
     { class: "tick" },
     html("input", { type: "checkbox", "aria-label": words, ...attributes }),
-    open,
-    note,
+    ...noted(
+      words,
+      "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and how many builds they did this week in how much CPU time.",
+      "Nobody else sees people, machine names, builds or the invite.",
+      "With only one or two of you, it does show when your machines are on.",
+    ),
   );
 }
 

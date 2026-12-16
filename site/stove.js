@@ -13,16 +13,12 @@ export const state = ({ ended, outcome }) => {
   return ended ? "done" : "building";
 };
 
-/**
- * The builds to draw, and how many were left out. `needs` names only
- * builds that are drawn.
- */
-export function pick({ jobs, queue, now }, colourOf) {
+/** The builds to draw. `needs` names only builds that are drawn. */
+export function pick({ jobs, queue, now }) {
   const fromJob = (job) => ({
     title: job.name,
     under: job.cost == null ? job.worker : `${job.worker}, ${cpuTime(job.cost)}`,
     state: state(job),
-    colour: colourOf(job.owner),
     inputs: job.inputs,
   });
   const fromQueue = (one) => ({
@@ -48,10 +44,9 @@ export function pick({ jobs, queue, now }, colourOf) {
   }
 
   const drawn = new Map([...all].slice(0, GRAPH_LIMIT));
-  const nodes = [...drawn].map(([id, node]) => ({
+  return [...drawn].map(([id, node]) => ({
     ...node,
     id,
     needs: node.inputs.filter((input) => drawn.has(input)),
   }));
-  return { nodes, left: all.size - drawn.size };
 }

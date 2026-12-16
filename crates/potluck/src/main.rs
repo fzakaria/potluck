@@ -484,15 +484,21 @@ impl Here {
     }
 }
 
-/// What `potluck test` builds. It needs nothing but the sandbox's shell.
-const TEST_DERIVATION: &str = r#"derivation {
-  name = "potluck-test";
-  unique = "@unique@";
-  system = builtins.currentSystem;
-  builder = "/bin/sh";
-  args = [ "-c" "echo hello from the pool; echo ok > $out" ];
-  allowSubstitutes = false;
-}"#;
+/// What `potluck test` builds: three things that need each other, as the
+/// potluck's page draws them with lines. They want nothing but the
+/// sandbox's shell.
+const TEST_DERIVATION: &str = r#"let
+  make = name: from: derivation {
+    inherit name from;
+    unique = "@unique@";
+    system = builtins.currentSystem;
+    builder = "/bin/sh";
+    args = [ "-c" "echo hello from the pool; echo ok > $out" ];
+    allowSubstitutes = false;
+  };
+  flour = make "potluck-test-flour" null;
+  dough = make "potluck-test-dough" flour;
+in make "potluck-test-bread" dough"#;
 
 fn wait_for(socket: &Path) -> Result<()> {
     let started = Instant::now();
