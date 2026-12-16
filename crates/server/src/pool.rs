@@ -1,0 +1,1022 @@
+//! The pool as it is now: who is connected, what is being built, who is
+//! waiting. Everything that happens goes through here, whether a machine
+//! or a page asked for it.
+
+use std::collections::{BTreeSet, HashMap};
+
+use anyhow::{Context, Result, bail, ensure};
+use potluck_protocol::{
+    Answer, Build, EndpointId, Invite, JobId, MachineStatus, Offer, Placement, PotluckStatus,
+    Question, Status, ToMachine,
+};
+use rand::Rng;
+use tokio::sync::{mpsc::UnboundedSender, watch};
+
+use crate::{
+    credit,
+    schedule::{self, Verdict, Want, Worker},
+    store::{self, Entry, Job, MemberId, Potluck, PotluckId, Role, Store, Time},
+};
+
+/// nix-daemon asks about a waiting build every five seconds. Whoever has
+/// not asked for three times that long does not want the build any more.
+const WANT_LASTS: Time = 15;
+
+/// How long a client has to open its stream once it has a worker.
+const START_TIMEOUT: Time = 60;
+
+/// How long a worker may be away before its jobs count as lost.
+const LOST_AFTER: Time = 120;
+
+/// How long a code for a machine or a browser is good for.
+const CODE_LASTS: Time = 600;
+
+/// Letters and digits that are not mistaken for each other.
+const CODE_LETTERS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const INVITE_LENGTH: usize = 12;
+const CODE_LENGTH: usize = 16;
+const SESSION_LENGTH: usize = 40;
+
+/// The longest name of a person, a machine or a potluck, in letters.
+const NAME_LIMIT: usize = 40;
+
+pub struct Pool {
+    pub store: Store,
+    pub online: HashMap<EndpointId, Online>,
+    pub running: HashMap<JobId, Running>,
+    wants: HashMap<(EndpointId, String), Asked>,
+    codes: HashMap<String, Code>,
+    connections: u64,
+    turns: u64,
+    changed: watch::Sender<u64>,
+}
+
+/// A machine with an open socket.
+pub struct Online {
+    connection: u64,
+    sender: UnboundedSender<ToMachine>,
+    /// Present while the machine takes builds.
+    pub offer: Option<Offer>,
+}
+
+/// A job that holds a slot.
+pub struct Running {
+    pub worker: EndpointId,
+    placed: Time,
+    started: bool,
+    /// Since when the worker has been away.
+    missing: Option<Time>,
+}
+
+/// A build that somebody's Nix keeps asking for.
+pub struct Asked {
+    pub member: MemberId,
+    pub build: Build,
+    pub first: Time,
+    last: Time,
+    turn: u64,
+}
+
+struct Code {
+    member: MemberId,
+    until: Time,
+}
+
+/// Who wants to create or join a potluck.
+pub enum Joiner<'a> {
+    Known(MemberId),
+    /// Somebody new, by the name they gave.
+    New(&'a str),
+}
+
+impl Pool {
+    pub fn new(store: Store, now: Time) -> Result<Self> {
+        // Workers that are still building say so when they reconnect.
+        let mut running = HashMap::new();
+        for job in store.unfinished_jobs()? {
+            running.insert(
+                job.id,
+                Running {
+                    worker: job.worker.parse()?,
+                    placed: job.placed,
+                    started: job.started.is_some(),
+                    missing: Some(now),
+                },
+            );
+        }
+
+        Ok(Self {
+            store,
+            online: HashMap::new(),
+            running,
+            wants: HashMap::new(),
+            codes: HashMap::new(),
+            connections: 0,
+            turns: 0,
+            changed: watch::Sender::new(0),
+        })
+    }
+
+    /// Counts up whenever a page would look different.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    fn change(&self) {
+        self.changed.send_modify(|count| *count += 1);
+    }
+
+    // Machines come and go.
+
+    /// A machine proved its key. Gives the number of this connection, and
+    /// the member's name if the machine is somebody's.
+    pub fn connect(
+        &mut self,
+        key: EndpointId,
+        name: &str,
+        sender: UnboundedSender<ToMachine>,
+        now: Time,
+    ) -> Result<(u64, Option<String>)> {
+        self.store.saw_machine(key, &tidy(name)?, now)?;
+        let member = match self.store.machine(key)? {
+            Some(machine) => Some(self.store.member_name(machine.member)?),
+            None => None,
+        };
+
+        self.connections += 1;
+        self.online.insert(
+            key,
+            Online {
+                connection: self.connections,
+                sender,
+                offer: None,
+            },
+        );
+        self.change();
+        Ok((self.connections, member))
+    }
+
+    /// The same machine may have connected again before its old socket
+    /// was found dead. The number tells the two apart.
+    pub fn disconnect(&mut self, key: EndpointId, connection: u64, now: Time) -> Result<()> {
+        if self
+            .online
+            .get(&key)
+            .is_none_or(|online| online.connection != connection)
+        {
+            return Ok(());
+        }
+
+        self.online.remove(&key);
+        for running in self.running.values_mut() {
+            if running.worker == key {
+                running.missing = Some(now);
+            }
+        }
+        if let Some(machine) = self.store.machine(key)? {
+            self.store.saw_machine(key, &machine.name, now)?;
+        }
+        self.change();
+        Ok(())
+    }
+
+    fn send(&self, key: EndpointId, message: ToMachine) {
+        if let Some(online) = self.online.get(&key) {
+            // A closed channel is a machine that is being disconnected.
+            let _ = online.sender.send(message);
+        }
+    }
+
+    pub fn offer(&mut self, key: EndpointId, offer: Offer, now: Time) -> Result<()> {
+        ensure!(
+            offer.speed.is_finite() && offer.speed > 0.0,
+            "a speed is a number above zero"
+        );
+        ensure!(offer.cpus.is_finite(), "that many CPUs is not a number");
+
+        // The worker knows best what it is doing.
+        let mut lost = Vec::new();
+        for (id, running) in &mut self.running {
+            if running.worker != key {
+                continue;
+            }
+            if offer.running.contains(id) {
+                running.missing = None;
+            } else if running.started {
+                lost.push(*id);
+            }
+        }
+        for id in lost {
+            self.end(id, None, now)?;
+        }
+
+        if let Some(online) = self.online.get_mut(&key) {
+            online.offer = Some(offer);
+        }
+        self.change();
+        Ok(())
+    }
+
+    pub fn started(&mut self, key: EndpointId, id: JobId, now: Time) -> Result<()> {
+        let Some(running) = self.running.get_mut(&id) else {
+            return Ok(());
+        };
+        if running.worker != key {
+            return Ok(());
+        }
+
+        running.started = true;
+        self.store.start_job(id, now)?;
+        self.change();
+        Ok(())
+    }
+
+    pub fn ended(&mut self, key: EndpointId, id: JobId, cpu_seconds: f64, now: Time) -> Result<()> {
+        let job = self.store.job(id)?.context("no such job")?;
+        ensure!(job.worker == key.to_string(), "that is another's job");
+        self.end(id, Some(cpu_seconds), now)
+    }
+
+    /// A job is over. With no CPU time, nobody knows what became of it,
+    /// and nobody pays.
+    fn end(&mut self, id: JobId, cpu_seconds: Option<f64>, now: Time) -> Result<()> {
+        self.running.remove(&id);
+        let job = self.store.job(id)?.context("no such job")?;
+        if !self.store.end_job(id, cpu_seconds, now)? {
+            return Ok(());
+        }
+
+        // Building on your own machine is nobody's favour.
+        if job.owner != job.client
+            && let Some(cpu_seconds) = cpu_seconds
+        {
+            let worth = credit::build(cpu_seconds, job.speed);
+            self.store
+                .enter(job.potluck, job.owner, Entry::Brought(worth), now)?;
+            self.store
+                .enter(job.potluck, job.client, Entry::Eaten(worth), now)?;
+        }
+        self.change();
+        Ok(())
+    }
+
+    /// What time alone does: pay the machines that are ready, and give up
+    /// on what has not been heard of.
+    pub fn tick(&mut self, now: Time, elapsed: f64) -> Result<()> {
+        let ready: Vec<(EndpointId, Offer)> = self
+            .online
+            .iter()
+            .filter_map(|(key, online)| Some((*key, online.offer.clone()?)))
+            .collect();
+        for (key, offer) in ready {
+            let Some(machine) = self.store.machine(key)? else {
+                continue;
+            };
+            if machine.paused {
+                continue;
+            }
+
+            // A machine in two potlucks is one machine, not two.
+            let potlucks = self.store.potlucks_of_machine(&machine)?;
+            let earned = credit::standby(
+                offer.cpus,
+                offer.speed,
+                self.free_slots(key, &offer),
+                offer.slots,
+                elapsed,
+            );
+            let share = earned / potlucks.len().max(1) as f64;
+            for potluck in potlucks {
+                self.store
+                    .enter(potluck, machine.member, Entry::Standby(share), now)?;
+            }
+        }
+
+        let given_up: Vec<JobId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| {
+                let never_started = !running.started && now - running.placed > START_TIMEOUT;
+                let lost = running
+                    .missing
+                    .is_some_and(|since| now - since > LOST_AFTER);
+                never_started || lost
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in given_up {
+            self.cancel(id, now)?;
+        }
+
+        self.wants.retain(|_, asked| now - asked.last <= WANT_LASTS);
+        self.codes.retain(|_, code| code.until > now);
+        self.change();
+        Ok(())
+    }
+
+    /// Stop a job. The worker's own report comes too late to count.
+    fn cancel(&mut self, id: JobId, now: Time) -> Result<()> {
+        if let Some(running) = self.running.get(&id) {
+            self.send(running.worker, ToMachine::Cancel { job: id });
+        }
+        self.end(id, None, now)
+    }
+
+    pub fn free_slots(&self, key: EndpointId, offer: &Offer) -> u32 {
+        let taken = self
+            .running
+            .values()
+            .filter(|running| running.worker == key)
+            .count();
+        offer.slots.saturating_sub(taken as u32)
+    }
+
+    // Questions.
+
+    /// Answer a machine. What goes wrong is told to the one who asked.
+    pub fn ask(&mut self, key: EndpointId, name: &str, question: Question, now: Time) -> Answer {
+        self.try_ask(key, name, question, now)
+            .unwrap_or_else(|error| Answer::Refused {
+                reason: format!("{error:#}"),
+            })
+    }
+
+    fn try_ask(
+        &mut self,
+        key: EndpointId,
+        name: &str,
+        question: Question,
+        now: Time,
+    ) -> Result<Answer> {
+        let known = self.store.machine(key)?;
+        let member = known.as_ref().map(|machine| machine.member);
+
+        // What a machine can ask before it is anybody's.
+        let (member, potluck) = match &question {
+            Question::Create {
+                potluck,
+                member: as_name,
+            } => self.create(potluck, joiner(member, as_name)?, now)?,
+            Question::Join {
+                invite,
+                member: as_name,
+            } => self.join(invite, joiner(member, as_name)?, now)?,
+            Question::Link { code } => {
+                ensure!(known.is_none(), "this machine is already linked");
+                let member = self.redeem(code, now)?;
+                self.store.add_machine(key, member, &tidy(name)?, now)?;
+                self.change();
+                return Ok(Answer::Joined {
+                    potluck: String::new(),
+                    member: self.store.member_name(member)?,
+                });
+            }
+            _ => {
+                let member = member.context(
+                    "this machine is in no potluck yet: run `potluck join` or `potluck create`",
+                )?;
+                return self.ask_as_member(key, member, question, now);
+            }
+        };
+
+        if known.is_none() {
+            self.store.add_machine(key, member, &tidy(name)?, now)?;
+        }
+        self.change();
+        Ok(Answer::Joined {
+            potluck: potluck.slug,
+            member: self.store.member_name(member)?,
+        })
+    }
+
+    fn ask_as_member(
+        &mut self,
+        key: EndpointId,
+        member: MemberId,
+        question: Question,
+        now: Time,
+    ) -> Result<Answer> {
+        match question {
+            Question::MakeCode => Ok(Answer::Code {
+                code: self.make_code(member, now),
+            }),
+            Question::Invites => {
+                let invites = self.store.potlucks(member)?.into_iter();
+                Ok(Answer::Invites {
+                    invites: invites
+                        .map(|potluck| Invite {
+                            potluck: potluck.name,
+                            code: potluck.invite,
+                        })
+                        .collect(),
+                })
+            }
+            Question::Place(build) => self.place(key, member, build, now),
+            Question::Outcome { job, outcome } => {
+                self.store.set_outcome(job, member, outcome)?;
+                self.change();
+                Ok(Answer::Done)
+            }
+            Question::Status => Ok(Answer::Status(self.status(member, now)?)),
+            Question::Create { .. } | Question::Join { .. } | Question::Link { .. } => {
+                unreachable!("answered before a member is needed")
+            }
+        }
+    }
+
+    fn status(&self, member: MemberId, now: Time) -> Result<Status> {
+        let mut machines = Vec::new();
+        for machine in self.store.machines(member)? {
+            let online = self.online.get(&machine.key);
+            machines.push(MachineStatus {
+                name: machine.name,
+                online: online.is_some(),
+                offer: online.and_then(|online| online.offer.clone()),
+            });
+        }
+
+        let mut potlucks = Vec::new();
+        for potluck in self.store.potlucks(member)? {
+            let membership = self.store.membership(potluck.id, member, now)?;
+            potlucks.push(PotluckStatus {
+                credit: membership.map_or(0.0, |membership| membership.credit),
+                name: potluck.name,
+                slug: potluck.slug,
+            });
+        }
+
+        Ok(Status {
+            member: self.store.member_name(member)?,
+            machines,
+            potlucks,
+        })
+    }
+
+    // Potlucks and who is in them.
+
+    pub fn create(&mut self, name: &str, who: Joiner, now: Time) -> Result<(MemberId, Potluck)> {
+        let name = tidy(name)?;
+        let slug = store::slug(&name)?;
+        ensure!(
+            self.store.potluck_by_slug(&slug)?.is_none(),
+            "there is a potluck called {slug} already"
+        );
+
+        let member = self.member(who, now)?;
+        let invite = invite(&slug);
+        let id = self.store.add_potluck(&slug, &name, &invite, now)?;
+        self.store.add_membership(id, member, Role::Admin, now)?;
+        self.change();
+
+        let potluck = self.store.potluck_by_slug(&slug)?.context("just made")?;
+        Ok((member, potluck))
+    }
+
+    pub fn join(&mut self, invite: &str, who: Joiner, now: Time) -> Result<(MemberId, Potluck)> {
+        let potluck = self
+            .store
+            .potluck_by_invite(invite)?
+            .context("no potluck has that invite. An admin may have changed it")?;
+
+        let member = self.member(who, now)?;
+        self.store
+            .add_membership(potluck.id, member, Role::Member, now)?;
+        self.change();
+        Ok((member, potluck))
+    }
+
+    fn member(&self, who: Joiner, now: Time) -> Result<MemberId> {
+        match who {
+            Joiner::Known(member) => Ok(member),
+            Joiner::New(name) => self.store.add_member(&tidy(name)?, now),
+        }
+    }
+
+    /// A fresh invite. The old one stops working, and nobody who is in
+    /// notices.
+    pub fn rotate(&mut self, potluck: &Potluck) -> Result<()> {
+        self.store.set_invite(potluck.id, &invite(&potluck.slug))?;
+        self.change();
+        Ok(())
+    }
+
+    pub fn set_role(&mut self, potluck: PotluckId, member: MemberId, role: Role) -> Result<()> {
+        if role == Role::Member {
+            self.ensure_other_admin(potluck, member)?;
+        }
+        self.store.set_role(potluck, member, role)?;
+        self.change();
+        Ok(())
+    }
+
+    pub fn remove_member(&mut self, potluck: PotluckId, member: MemberId, now: Time) -> Result<()> {
+        self.ensure_other_admin(potluck, member)?;
+        self.store.remove_membership(potluck, member)?;
+        self.cancel_where(now, |job| {
+            job.potluck == potluck && (job.client == member || job.owner == member)
+        })
+    }
+
+    /// Somebody has to be able to change the invite.
+    fn ensure_other_admin(&self, potluck: PotluckId, member: MemberId) -> Result<()> {
+        let members = self.store.memberships(potluck, 0)?;
+        let others = members
+            .iter()
+            .any(|one| one.role == Role::Admin && one.member != member);
+        ensure!(others || members.len() == 1, "a potluck needs an admin");
+        Ok(())
+    }
+
+    /// An admin sends one machine away. Its owner stays.
+    pub fn bar_machine(&mut self, potluck: PotluckId, key: EndpointId, now: Time) -> Result<()> {
+        self.store.bar_machine(potluck, key)?;
+        let key = key.to_string();
+        self.cancel_where(now, |job| job.potluck == potluck && job.worker == key)
+    }
+
+    pub fn pause_machine(&mut self, key: EndpointId, paused: bool) -> Result<()> {
+        self.store.pause_machine(key, paused)?;
+        self.change();
+        Ok(())
+    }
+
+    /// The owner takes a machine back.
+    pub fn remove_machine(&mut self, key: EndpointId, now: Time) -> Result<()> {
+        self.store.remove_machine(key)?;
+        // Dropping the sender closes the socket.
+        self.online.remove(&key);
+        let key = key.to_string();
+        self.cancel_where(now, |job| job.worker == key)
+    }
+
+    fn cancel_where(&mut self, now: Time, condition: impl Fn(&Job) -> bool) -> Result<()> {
+        let mut found = Vec::new();
+        for id in self.running.keys() {
+            if self.store.job(*id)?.is_some_and(|job| condition(&job)) {
+                found.push(*id);
+            }
+        }
+        for id in found {
+            self.cancel(id, now)?;
+        }
+        self.change();
+        Ok(())
+    }
+
+    // Codes and sessions.
+
+    /// A code that makes a machine or a browser this member's, once.
+    pub fn make_code(&mut self, member: MemberId, now: Time) -> String {
+        let code = random(CODE_LENGTH);
+        let until = now + CODE_LASTS;
+        self.codes.insert(code.clone(), Code { member, until });
+        code
+    }
+
+    pub fn redeem(&mut self, code: &str, now: Time) -> Result<MemberId> {
+        match self.codes.remove(code) {
+            Some(code) if code.until > now => Ok(code.member),
+            _ => bail!("that code is used up or too old"),
+        }
+    }
+
+    /// The token a browser keeps.
+    pub fn sign_in(&self, member: MemberId) -> Result<String> {
+        let token = random(SESSION_LENGTH);
+        self.store.add_session(&token, member)?;
+        Ok(token)
+    }
+
+    // Builds.
+
+    fn place(
+        &mut self,
+        client: EndpointId,
+        member: MemberId,
+        build: Build,
+        now: Time,
+    ) -> Result<Answer> {
+        // Remember the question, keeping the place in line.
+        self.turns += 1;
+        let turn = self.turns;
+        let asked = self
+            .wants
+            .entry((client, build.derivation.clone()))
+            .and_modify(|asked| asked.last = now)
+            .or_insert(Asked {
+                member,
+                build: build.clone(),
+                first: now,
+                last: now,
+                turn,
+            })
+            .turn;
+
+        let workers = self.workers()?;
+        let mut wants = Vec::new();
+        let mut credit = HashMap::new();
+        for ((client, _), asked) in &self.wants {
+            if now - asked.last > WANT_LASTS {
+                continue;
+            }
+
+            let potlucks: Vec<PotluckId> = self
+                .store
+                .potlucks(asked.member)?
+                .iter()
+                .map(|potluck| potluck.id)
+                .collect();
+            for potluck in &potlucks {
+                if let Some(membership) = self.store.membership(*potluck, asked.member, now)? {
+                    credit.insert((asked.member, *potluck), membership.credit);
+                }
+            }
+            wants.push(Want {
+                client: *client,
+                member: asked.member,
+                potlucks,
+                build: asked.build.clone(),
+                built_by: BTreeSet::from_iter(self.store.built_by(&asked.build.derivation)?),
+                turn: asked.turn,
+            });
+        }
+        let asking = wants
+            .iter()
+            .position(|want| want.turn == asked)
+            .context("the question was just written down")?;
+
+        let (worker, potluck) = match schedule::place(asking, &wants, &workers, &credit) {
+            Verdict::Place(worker, potluck) => (worker, potluck),
+            Verdict::Busy => {
+                self.change();
+                return Ok(Answer::Busy);
+            }
+            Verdict::Nobody => {
+                self.wants.remove(&(client, build.derivation));
+                return Ok(Answer::Nobody);
+            }
+        };
+
+        self.wants.remove(&(client, build.derivation.clone()));
+        let machine = self.store.machine(worker)?.context("a worker is known")?;
+        let offer = self
+            .online
+            .get(&worker)
+            .and_then(|online| online.offer.clone())
+            .context("a worker has an offer")?;
+        let job = self
+            .store
+            .add_job(potluck, member, &machine, offer.speed, &build, now)?;
+        self.running.insert(
+            job,
+            Running {
+                worker,
+                placed: now,
+                started: false,
+                missing: None,
+            },
+        );
+        self.send(worker, ToMachine::Expect { job, client });
+        self.change();
+
+        Ok(Answer::Placed(Placement {
+            job,
+            worker,
+            relay: offer.relay,
+            owner: self.store.member_name(machine.member)?,
+            name: machine.name,
+        }))
+    }
+
+    fn workers(&self) -> Result<Vec<Worker>> {
+        let mut workers = Vec::new();
+        for (key, online) in &self.online {
+            let Some(offer) = &online.offer else {
+                continue;
+            };
+            let Some(machine) = self.store.machine(*key)? else {
+                continue;
+            };
+            if machine.paused {
+                continue;
+            }
+
+            workers.push(Worker {
+                key: *key,
+                owner: machine.member,
+                potlucks: BTreeSet::from_iter(self.store.potlucks_of_machine(&machine)?),
+                systems: offer.systems.clone(),
+                features: offer.features.clone(),
+                speed: offer.speed,
+                free: self.free_slots(*key, offer),
+            });
+        }
+        Ok(workers)
+    }
+
+    /// Who is waiting, first come first.
+    pub fn waiting(&self, now: Time) -> Vec<&Asked> {
+        let mut waiting: Vec<&Asked> = self
+            .wants
+            .values()
+            .filter(|asked| now - asked.last <= WANT_LASTS)
+            .collect();
+        waiting.sort_by_key(|asked| asked.turn);
+        waiting
+    }
+}
+
+fn joiner<'a>(member: Option<MemberId>, name: &'a Option<String>) -> Result<Joiner<'a>> {
+    match (member, name) {
+        (Some(member), _) => Ok(Joiner::Known(member)),
+        (None, Some(name)) => Ok(Joiner::New(name)),
+        (None, None) => bail!("say what people should call you"),
+    }
+}
+
+/// A name as people will see it.
+fn tidy(name: &str) -> Result<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(!name.is_empty(), "a name cannot be empty");
+    ensure!(
+        name.chars().count() <= NAME_LIMIT,
+        "a name has at most {NAME_LIMIT} letters"
+    );
+    Ok(name)
+}
+
+fn invite(slug: &str) -> String {
+    format!("{slug}-{}", random(INVITE_LENGTH))
+}
+
+fn random(length: usize) -> String {
+    let mut random = rand::rng();
+    (0..length)
+        .map(|_| char::from(CODE_LETTERS[random.random_range(0..CODE_LETTERS.len())]))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use potluck_protocol::{Outcome, SecretKey, WorkerKind};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use super::*;
+
+    const SYSTEM: &str = "x86_64-linux";
+
+    fn key(number: u8) -> EndpointId {
+        SecretKey::from_bytes(&[number; 32]).public()
+    }
+
+    fn offer(slots: u32, running: &[JobId]) -> Offer {
+        Offer {
+            systems: BTreeSet::from([SYSTEM.to_string()]),
+            features: BTreeSet::new(),
+            slots,
+            cpus: 4.0,
+            memory_mib: 1024,
+            speed: 2.0,
+            relay: None,
+            kind: WorkerKind::Machine,
+            running: running.to_vec(),
+        }
+    }
+
+    fn build(name: &str) -> Build {
+        Build {
+            derivation: format!("/nix/store/{name}.drv"),
+            inputs: vec![],
+            system: SYSTEM.into(),
+            features: BTreeSet::new(),
+        }
+    }
+
+    const ADA: u8 = 1;
+    const BEN: u8 = 2;
+
+    /// Ada's potluck, which Ben joined by the invite, with both machines
+    /// connected and neither offering anything.
+    struct Club {
+        pool: Pool,
+        potluck: Potluck,
+        ada: UnboundedReceiver<ToMachine>,
+        _ben: UnboundedReceiver<ToMachine>,
+    }
+
+    impl Club {
+        fn new() -> Self {
+            let mut pool = Pool::new(Store::in_memory(), 0).unwrap();
+            let (ada_sender, ada) = unbounded_channel();
+            let (ben_sender, ben) = unbounded_channel();
+            pool.connect(key(ADA), "ada's desktop", ada_sender, 0)
+                .unwrap();
+            pool.connect(key(BEN), "ben's laptop", ben_sender, 0)
+                .unwrap();
+
+            let create = Question::Create {
+                potluck: "Club".into(),
+                member: Some("ada".into()),
+            };
+            assert!(matches!(
+                pool.ask(key(ADA), "ada's desktop", create, 0),
+                Answer::Joined { .. }
+            ));
+            let potluck = pool.store.potluck_by_slug("club").unwrap().unwrap();
+            let join = Question::Join {
+                invite: potluck.invite.clone(),
+                member: Some("ben".into()),
+            };
+            assert!(matches!(
+                pool.ask(key(BEN), "ben's laptop", join, 0),
+                Answer::Joined { .. }
+            ));
+
+            Self {
+                pool,
+                potluck,
+                ada,
+                _ben: ben,
+            }
+        }
+
+        fn place(&mut self, from: u8, name: &str, now: Time) -> Answer {
+            let question = Question::Place(build(name));
+            self.pool.ask(key(from), "machine", question, now)
+        }
+
+        fn placed(&mut self, from: u8, name: &str, now: Time) -> Placement {
+            match self.place(from, name, now) {
+                Answer::Placed(placement) => placement,
+                other => panic!("not placed: {other:?}"),
+            }
+        }
+
+        fn credit(&self, of: u8, now: Time) -> f64 {
+            let member = self.pool.store.machine(key(of)).unwrap().unwrap().member;
+            self.pool
+                .store
+                .membership(self.potluck.id, member, now)
+                .unwrap()
+                .unwrap()
+                .credit
+        }
+    }
+
+    // One build from asking to paying: the worker is told to expect the
+    // client, the slot is taken until the end, and the CPU time moves
+    // from one balance to the other, scaled by the worker's speed.
+    #[test]
+    fn a_build_moves_credit() {
+        let mut club = Club::new();
+        assert!(matches!(club.place(BEN, "one", 0), Answer::Nobody));
+
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "one", 0).job;
+        assert!(matches!(
+            club.ada.try_recv().unwrap(),
+            ToMachine::Expect { job: told, client } if told == job && client == key(BEN)
+        ));
+        assert!(matches!(club.place(BEN, "two", 0), Answer::Busy));
+
+        club.pool.started(key(ADA), job, 1).unwrap();
+        club.pool.ended(key(ADA), job, 10.0, 2).unwrap();
+        // A second report pays nobody twice.
+        club.pool.ended(key(ADA), job, 10.0, 2).unwrap();
+        assert_eq!(club.credit(ADA, 2), 20.0);
+        assert_eq!(club.credit(BEN, 2), -20.0);
+
+        let outcome = Question::Outcome {
+            job,
+            outcome: Outcome::Built,
+        };
+        club.pool.ask(key(BEN), "machine", outcome, 2);
+        assert_eq!(
+            club.pool.store.built_by("/nix/store/one.drv").unwrap(),
+            [key(ADA)]
+        );
+        club.placed(BEN, "two", 3);
+    }
+
+    // A worker cannot end a job that another worker has.
+    #[test]
+    fn a_job_is_ended_by_its_worker() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "one", 0).job;
+
+        assert!(club.pool.ended(key(BEN), job, 1e9, 1).is_err());
+        assert_eq!(club.credit(BEN, 1), 0.0);
+    }
+
+    // A slot is given back when the client never shows up, and nobody
+    // pays for the wait.
+    #[test]
+    fn a_client_that_never_dials_loses_its_slot() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        club.placed(BEN, "one", 0);
+
+        club.pool.tick(START_TIMEOUT + 1, 0.0).unwrap();
+        assert_eq!(club.credit(BEN, START_TIMEOUT + 1), 0.0);
+        club.placed(BEN, "two", START_TIMEOUT + 1);
+    }
+
+    // The coordinator restarts during a build. The worker says it is
+    // still at it, so the slot is taken, and the end still pays.
+    #[test]
+    fn a_job_outlives_the_coordinator() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "one", 0).job;
+        club.pool.started(key(ADA), job, 1).unwrap();
+
+        club.pool = Pool::new(club.pool.store, 2).unwrap();
+        for machine in [ADA, BEN] {
+            let (sender, _) = unbounded_channel();
+            club.pool
+                .connect(key(machine), "machine", sender, 2)
+                .unwrap();
+        }
+        club.pool.offer(key(ADA), offer(1, &[job]), 2).unwrap();
+        assert!(matches!(club.place(BEN, "two", 2), Answer::Busy));
+
+        club.pool.ended(key(ADA), job, 1.0, 3).unwrap();
+        assert_eq!(club.credit(ADA, 3), 2.0);
+        club.placed(BEN, "two", 3);
+    }
+
+    // A machine that is ready earns while it waits, and one that its
+    // owner paused neither earns nor builds.
+    #[test]
+    fn being_ready_pays() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        club.pool.tick(1, 60.0).unwrap();
+        let earned = club.credit(ADA, 1);
+        assert!(earned > 0.0);
+
+        club.pool.pause_machine(key(ADA), true).unwrap();
+        club.pool.tick(1, 60.0).unwrap();
+        assert_eq!(club.credit(ADA, 1), earned);
+        assert!(matches!(club.place(BEN, "one", 1), Answer::Nobody));
+    }
+
+    // Changing the invite keeps strangers out and everybody else in.
+    #[test]
+    fn a_leaked_invite_is_changed() {
+        let mut club = Club::new();
+        let old = club.potluck.clone();
+        club.pool.rotate(&old).unwrap();
+
+        assert!(club.pool.join(&old.invite, Joiner::New("eve"), 1).is_err());
+        club.pool.offer(key(ADA), offer(1, &[]), 1).unwrap();
+        club.placed(BEN, "one", 1);
+    }
+
+    // Removing a member stops their build, tells the worker, and leaves
+    // them with nobody to build for them. The last admin cannot leave
+    // the others without one.
+    #[test]
+    fn a_removed_member_is_out_at_once() {
+        let mut club = Club::new();
+        let id = club.potluck.id;
+        let member = |club: &Club, of| club.pool.store.machine(key(of)).unwrap().unwrap().member;
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "one", 0).job;
+        club.ada.try_recv().unwrap();
+
+        let ada = member(&club, ADA);
+        assert!(club.pool.remove_member(id, ada, 1).is_err());
+
+        let ben = member(&club, BEN);
+        club.pool.remove_member(id, ben, 1).unwrap();
+        assert!(matches!(
+            club.ada.try_recv().unwrap(),
+            ToMachine::Cancel { job: told } if told == job
+        ));
+        assert!(matches!(club.place(BEN, "two", 1), Answer::Nobody));
+    }
+
+    // A code links one machine, once, and not after it has expired.
+    #[test]
+    fn a_code_works_once() {
+        let mut club = Club::new();
+        let code = |club: &mut Club| match club.pool.ask(key(BEN), "machine", Question::MakeCode, 0)
+        {
+            Answer::Code { code } => code,
+            other => panic!("no code: {other:?}"),
+        };
+
+        let good = code(&mut club);
+        let link = |code: &str| Question::Link { code: code.into() };
+        let answer = club.pool.ask(key(3), "ben's desktop", link(&good), 1);
+        assert!(matches!(answer, Answer::Joined { member, .. } if member == "ben"));
+        let answer = club.pool.ask(key(4), "eve's laptop", link(&good), 1);
+        assert!(matches!(answer, Answer::Refused { .. }));
+
+        let late = code(&mut club);
+        let answer = club.pool.ask(key(4), "late", link(&late), CODE_LASTS + 1);
+        assert!(matches!(answer, Answer::Refused { .. }));
+    }
+}

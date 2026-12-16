@@ -1,0 +1,633 @@
+//! What the pages ask for. A browser is signed in by a cookie, which it
+//! gets by creating a potluck, joining one, or from a member's code.
+
+use std::convert::Infallible;
+
+use anyhow::Context;
+use axum::{
+    Json, Router,
+    extract::{FromRequestParts, Path, State},
+    http::{StatusCode, header, request::Parts},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use futures_util::{Stream, StreamExt};
+use potluck_protocol::{EndpointId, Offer};
+use serde::{Deserialize, Serialize};
+use tokio_stream::wrappers::WatchStream;
+
+use crate::{
+    App, now,
+    pool::{Joiner, Pool},
+    store::{MemberId, Membership, Potluck, Role},
+};
+
+const COOKIE: &str = "potluck";
+
+/// How long a browser stays signed in: a year.
+const COOKIE_SECONDS: u32 = 365 * 24 * 3600;
+
+/// The leaderboard's span.
+const BOARD_DAYS: i64 = 7;
+
+/// How many builds a page shows, the ones under way included.
+const JOBS_SHOWN: u32 = 60;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/me", get(me))
+        .route("/create", post(create))
+        .route("/join", post(join))
+        .route("/invite/{invite}", get(invite))
+        .route("/code", post(make_code))
+        .route("/sign-in", post(sign_in))
+        .route("/potluck/{slug}", get(potluck))
+        .route("/potluck/{slug}/invite", post(rotate))
+        .route("/potluck/{slug}/admin", post(admin))
+        .route("/potluck/{slug}/remove-member", post(remove_member))
+        .route("/potluck/{slug}/remove-machine", post(bar_machine))
+        .route("/machine/pause", post(pause_machine))
+        .route("/machine/remove", post(remove_machine))
+        .route("/events", get(events))
+}
+
+/// An answer that is not a page's data: a status and a sentence for the
+/// person who clicked.
+pub struct Refusal(StatusCode, String);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for Refusal {
+    fn from(error: anyhow::Error) -> Self {
+        Self(StatusCode::BAD_REQUEST, format!("{error:#}"))
+    }
+}
+
+type Reply<T> = Result<T, Refusal>;
+
+/// The member a browser is signed in as, if any.
+pub struct Visitor(Option<MemberId>);
+
+impl Visitor {
+    fn member(&self) -> Reply<MemberId> {
+        self.0
+            .ok_or_else(|| Refusal(StatusCode::UNAUTHORIZED, "not signed in".into()))
+    }
+}
+
+impl FromRequestParts<App> for Visitor {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Reply<Self> {
+        let prefix = format!("{COOKIE}=");
+        let token = parts
+            .headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .find_map(|cookie| cookie.trim().strip_prefix(&prefix));
+
+        let member = match token {
+            Some(token) => app.pool().store.session(token)?,
+            None => None,
+        };
+        Ok(Self(member))
+    }
+}
+
+/// A reply that also signs the browser in.
+fn signed_in<T: Serialize>(app: &App, pool: &Pool, member: MemberId, body: T) -> Reply<Response> {
+    let token = pool.sign_in(member)?;
+    // SameSite keeps other sites from acting as the member.
+    let secure = if app.url.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{COOKIE}={token}; Path=/; Max-Age={COOKIE_SECONDS}; HttpOnly; SameSite=Lax{secure}"
+    );
+    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
+}
+
+#[derive(Serialize)]
+struct Went {
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct Create {
+    potluck: String,
+    member: Option<String>,
+}
+
+async fn create(
+    State(app): State<App>,
+    visitor: Visitor,
+    Json(body): Json<Create>,
+) -> Reply<Response> {
+    let mut pool = app.pool();
+    let who = joiner(&visitor, &body.member)?;
+    let (member, potluck) = pool.create(&body.potluck, who, now())?;
+    signed_in(&app, &pool, member, Went { slug: potluck.slug })
+}
+
+#[derive(Deserialize)]
+struct Join {
+    invite: String,
+    member: Option<String>,
+}
+
+async fn join(State(app): State<App>, visitor: Visitor, Json(body): Json<Join>) -> Reply<Response> {
+    let mut pool = app.pool();
+    let who = joiner(&visitor, &body.member)?;
+    let (member, potluck) = pool.join(&body.invite, who, now())?;
+    signed_in(&app, &pool, member, Went { slug: potluck.slug })
+}
+
+fn joiner<'a>(visitor: &Visitor, name: &'a Option<String>) -> Reply<Joiner<'a>> {
+    match (visitor.0, name) {
+        (Some(member), _) => Ok(Joiner::Known(member)),
+        (None, Some(name)) => Ok(Joiner::New(name)),
+        (None, None) => Err(Refusal(
+            StatusCode::BAD_REQUEST,
+            "say what people should call you".into(),
+        )),
+    }
+}
+
+#[derive(Serialize)]
+struct Invitation {
+    potluck: String,
+    slug: String,
+    members: usize,
+    /// The visitor's name, if the browser is signed in.
+    you: Option<String>,
+}
+
+/// What an invite's page shows before anybody has joined.
+async fn invite(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(invite): Path<String>,
+) -> Reply<Json<Invitation>> {
+    let pool = app.pool();
+    let potluck = pool
+        .store
+        .potluck_by_invite(&invite)?
+        .context("no potluck has that invite. An admin may have changed it")?;
+    let you = match visitor.0 {
+        Some(member) => Some(pool.store.member_name(member)?),
+        None => None,
+    };
+
+    Ok(Json(Invitation {
+        members: pool.store.memberships(potluck.id, now())?.len(),
+        potluck: potluck.name,
+        slug: potluck.slug,
+        you,
+    }))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Code {
+    code: String,
+}
+
+async fn make_code(State(app): State<App>, visitor: Visitor) -> Reply<Json<Code>> {
+    let member = visitor.member()?;
+    let code = app.pool().make_code(member, now());
+    Ok(Json(Code { code }))
+}
+
+async fn sign_in(State(app): State<App>, Json(body): Json<Code>) -> Reply<Response> {
+    let mut pool = app.pool();
+    let member = pool.redeem(&body.code, now())?;
+    signed_in(&app, &pool, member, serde_json::json!({}))
+}
+
+// The member's own page.
+
+#[derive(Serialize)]
+struct Me {
+    name: String,
+    machines: Vec<MachineView>,
+    potlucks: Vec<MyPotluck>,
+}
+
+#[derive(Serialize)]
+struct MyPotluck {
+    name: String,
+    slug: String,
+    invite: String,
+    admin: bool,
+    credit: f64,
+    brought: f64,
+    eaten: f64,
+    standby: f64,
+}
+
+#[derive(Serialize)]
+struct MachineView {
+    key: String,
+    name: String,
+    owner: String,
+    /// Whether the machine is the visitor's own.
+    yours: bool,
+    online: bool,
+    paused: bool,
+    seen: i64,
+    offer: Option<Offer>,
+    /// The builds under way there.
+    building: Vec<String>,
+}
+
+async fn me(State(app): State<App>, visitor: Visitor) -> Reply<Json<Me>> {
+    let member = visitor.member()?;
+    let pool = app.pool();
+    let now = now();
+
+    let mut potlucks = Vec::new();
+    for potluck in pool.store.potlucks(member)? {
+        let membership = membership(&pool, &potluck, member)?;
+        let tally = pool.store.tally(potluck.id, member, BOARD_DAYS, now)?;
+        potlucks.push(MyPotluck {
+            name: potluck.name,
+            slug: potluck.slug,
+            invite: potluck.invite,
+            admin: membership.role == Role::Admin,
+            credit: membership.credit,
+            brought: tally.brought,
+            eaten: tally.eaten,
+            standby: tally.standby,
+        });
+    }
+
+    Ok(Json(Me {
+        name: pool.store.member_name(member)?,
+        machines: machines(&pool, member, member)?,
+        potlucks,
+    }))
+}
+
+/// A member's machines, as `visitor` sees them.
+fn machines(pool: &Pool, owner: MemberId, visitor: MemberId) -> anyhow::Result<Vec<MachineView>> {
+    let name = pool.store.member_name(owner)?;
+    let mut views = Vec::new();
+    for machine in pool.store.machines(owner)? {
+        let online = pool.online.get(&machine.key);
+        let mut building = Vec::new();
+        for (id, running) in &pool.running {
+            if running.worker == machine.key
+                && let Some(job) = pool.store.job(*id)?
+            {
+                building.push(label(&job.derivation));
+            }
+        }
+        building.sort();
+
+        views.push(MachineView {
+            key: machine.key.to_string(),
+            name: machine.name,
+            owner: name.clone(),
+            yours: owner == visitor,
+            online: online.is_some(),
+            paused: machine.paused,
+            seen: machine.seen,
+            offer: online.and_then(|online| online.offer.clone()),
+            building,
+        });
+    }
+    Ok(views)
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    key: EndpointId,
+    paused: bool,
+}
+
+async fn pause_machine(
+    State(app): State<App>,
+    visitor: Visitor,
+    Json(body): Json<Pause>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    own_machine(&pool, &visitor, body.key)?;
+    pool.pause_machine(body.key, body.paused)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+struct TheMachine {
+    key: EndpointId,
+}
+
+async fn remove_machine(
+    State(app): State<App>,
+    visitor: Visitor,
+    Json(body): Json<TheMachine>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    own_machine(&pool, &visitor, body.key)?;
+    pool.remove_machine(body.key, now())?;
+    Ok(Json(()))
+}
+
+fn own_machine(pool: &Pool, visitor: &Visitor, key: EndpointId) -> Reply<()> {
+    let member = visitor.member()?;
+    let owner = pool.store.machine(key)?.map(|machine| machine.member);
+    if owner != Some(member) {
+        return Err(Refusal(
+            StatusCode::FORBIDDEN,
+            "that is not your machine".into(),
+        ));
+    }
+    Ok(())
+}
+
+// A potluck's page.
+
+#[derive(Serialize)]
+struct PotluckView {
+    name: String,
+    slug: String,
+    invite: String,
+    you: String,
+    admin: bool,
+    now: i64,
+    machines: Vec<MachineView>,
+    jobs: Vec<JobView>,
+    queue: Vec<QueueView>,
+    members: Vec<MemberView>,
+}
+
+#[derive(Serialize)]
+struct JobView {
+    id: u64,
+    derivation: String,
+    name: String,
+    /// The derivations it needed, by their paths.
+    inputs: Vec<String>,
+    system: String,
+    client: String,
+    worker: String,
+    owner: String,
+    placed: i64,
+    started: Option<i64>,
+    ended: Option<i64>,
+    /// In CPU-seconds of the reference machine.
+    cost: Option<f64>,
+    outcome: Option<String>,
+}
+
+#[derive(Serialize)]
+struct QueueView {
+    name: String,
+    derivation: String,
+    inputs: Vec<String>,
+    system: String,
+    member: String,
+    credit: f64,
+    since: i64,
+}
+
+#[derive(Serialize)]
+struct MemberView {
+    id: MemberId,
+    name: String,
+    admin: bool,
+    you: bool,
+    credit: f64,
+    brought: f64,
+    eaten: f64,
+    standby: f64,
+}
+
+async fn potluck(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+) -> Reply<Json<PotluckView>> {
+    let member = visitor.member()?;
+    let pool = app.pool();
+    let now = now();
+    let (potluck, membership) = enter(&pool, &slug, member)?;
+
+    let mut members = Vec::new();
+    let mut all_machines = Vec::new();
+    for one in pool.store.memberships(potluck.id, now)? {
+        let tally = pool.store.tally(potluck.id, one.member, BOARD_DAYS, now)?;
+        for view in machines(&pool, one.member, member)? {
+            // A machine is at the table while it takes builds.
+            let key: EndpointId = view.key.parse().context("a key")?;
+            let machine = pool.store.machine(key)?.context("a machine")?;
+            let here = pool.store.potlucks_of_machine(&machine)?;
+            if view.offer.is_some() && here.contains(&potluck.id) {
+                all_machines.push(view);
+            }
+        }
+        members.push(MemberView {
+            id: one.member,
+            name: one.name,
+            admin: one.role == Role::Admin,
+            you: one.member == member,
+            credit: one.credit,
+            brought: tally.brought,
+            eaten: tally.eaten,
+            standby: tally.standby,
+        });
+    }
+
+    let mut jobs = Vec::new();
+    for job in pool.store.recent_jobs(potluck.id, JOBS_SHOWN)? {
+        jobs.push(JobView {
+            id: job.id,
+            name: label(&job.derivation),
+            derivation: job.derivation,
+            inputs: job.inputs,
+            system: job.system,
+            client: pool.store.member_name(job.client)?,
+            worker: job.worker_name,
+            owner: pool.store.member_name(job.owner)?,
+            placed: job.placed,
+            started: job.started,
+            ended: job.ended,
+            cost: job.cpu_seconds.map(|seconds| seconds * job.speed),
+            outcome: job.outcome,
+        });
+    }
+
+    let mut queue = Vec::new();
+    for asked in pool.waiting(now) {
+        let Some(member) = members.iter().find(|one| one.id == asked.member) else {
+            continue;
+        };
+        queue.push(QueueView {
+            name: label(&asked.build.derivation),
+            derivation: asked.build.derivation.clone(),
+            inputs: asked.build.inputs.clone(),
+            system: asked.build.system.clone(),
+            member: member.name.clone(),
+            credit: member.credit,
+            since: asked.first,
+        });
+    }
+    // The order in which a free slot is given out.
+    queue.sort_by(|a, b| b.credit.total_cmp(&a.credit));
+
+    Ok(Json(PotluckView {
+        you: membership.name,
+        admin: membership.role == Role::Admin,
+        name: potluck.name,
+        slug: potluck.slug,
+        invite: potluck.invite,
+        now,
+        machines: all_machines,
+        jobs,
+        queue,
+        members,
+    }))
+}
+
+/// A potluck is there for its members alone. For anybody else it does
+/// not exist.
+fn enter(pool: &Pool, slug: &str, member: MemberId) -> Reply<(Potluck, Membership)> {
+    let missing = || {
+        Refusal(
+            StatusCode::NOT_FOUND,
+            "you are in no potluck of that name".into(),
+        )
+    };
+    let potluck = pool.store.potluck_by_slug(slug)?.ok_or_else(missing)?;
+    let membership = pool
+        .store
+        .membership(potluck.id, member, now())?
+        .ok_or_else(missing)?;
+    Ok((potluck, membership))
+}
+
+fn membership(pool: &Pool, potluck: &Potluck, member: MemberId) -> Reply<Membership> {
+    enter(pool, &potluck.slug, member).map(|(_, membership)| membership)
+}
+
+fn as_admin(pool: &Pool, slug: &str, visitor: &Visitor) -> Reply<Potluck> {
+    let (potluck, membership) = enter(pool, slug, visitor.member()?)?;
+    if membership.role != Role::Admin {
+        return Err(Refusal(
+            StatusCode::FORBIDDEN,
+            "only an admin can do that".into(),
+        ));
+    }
+    Ok(potluck)
+}
+
+async fn rotate(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_admin(&pool, &slug, &visitor)?;
+    pool.rotate(&potluck)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+struct Promote {
+    member: MemberId,
+    admin: bool,
+}
+
+async fn admin(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<Promote>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_admin(&pool, &slug, &visitor)?;
+    let role = if body.admin {
+        Role::Admin
+    } else {
+        Role::Member
+    };
+    pool.set_role(potluck.id, body.member, role)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+struct TheMember {
+    member: MemberId,
+}
+
+/// Admins remove anybody, and everybody can leave.
+async fn remove_member(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<TheMember>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = if visitor.member()? == body.member {
+        enter(&pool, &slug, body.member)?.0
+    } else {
+        as_admin(&pool, &slug, &visitor)?
+    };
+    pool.remove_member(potluck.id, body.member, now())?;
+    Ok(Json(()))
+}
+
+async fn bar_machine(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<TheMachine>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_admin(&pool, &slug, &visitor)?;
+    pool.bar_machine(potluck.id, body.key, now())?;
+    Ok(Json(()))
+}
+
+/// Tells a page that something changed. The page asks for the rest, so
+/// that nothing is sent here that the page may not see.
+async fn events(
+    State(app): State<App>,
+    visitor: Visitor,
+) -> Reply<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    visitor.member()?;
+    let changes = WatchStream::new(app.pool().changes());
+    let events = changes.map(|count| Ok(Event::default().data(count.to_string())));
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+/// What people call a derivation: its file name, without the hash.
+fn label(derivation: &str) -> String {
+    let file = derivation.rsplit('/').next().unwrap_or(derivation);
+    let file = file.strip_suffix(".drv").unwrap_or(file);
+    match file.split_once('-') {
+        Some((_, name)) => name.to_string(),
+        None => file.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A store path is shown by its name, and a path with no hash as is.
+    #[test]
+    fn a_derivation_is_shown_by_its_name() {
+        assert_eq!(label("/nix/store/abc123-hello-2.12.drv"), "hello-2.12");
+        assert_eq!(label("plain"), "plain");
+    }
+}

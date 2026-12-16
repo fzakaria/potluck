@@ -1,0 +1,748 @@
+//! What has to survive a restart, in one SQLite file.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use potluck_protocol::{Build, EndpointId, JobId, Outcome};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use sha2::{Digest, Sha256};
+
+use crate::credit;
+
+pub type MemberId = i64;
+pub type PotluckId = i64;
+
+/// Seconds since 1970.
+pub type Time = i64;
+
+const DAY: Time = 24 * 3600;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS members (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+
+-- A machine, a worker or a tab. The iroh key is its identity.
+CREATE TABLE IF NOT EXISTS machines (
+    key    TEXT PRIMARY KEY,
+    member INTEGER NOT NULL REFERENCES members,
+    name   TEXT NOT NULL,
+    paused INTEGER NOT NULL DEFAULT 0,
+    added  INTEGER NOT NULL,
+    seen   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token  TEXT PRIMARY KEY,
+    member INTEGER NOT NULL REFERENCES members
+);
+
+CREATE TABLE IF NOT EXISTS potlucks (
+    id      INTEGER PRIMARY KEY,
+    slug    TEXT NOT NULL UNIQUE,
+    name    TEXT NOT NULL,
+    invite  TEXT NOT NULL UNIQUE,
+    created INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+    potluck   INTEGER NOT NULL REFERENCES potlucks,
+    member    INTEGER NOT NULL REFERENCES members,
+    admin     INTEGER NOT NULL,
+    joined    INTEGER NOT NULL,
+    -- The balance as it was at `credit_at`. It has faded since.
+    credit    REAL NOT NULL DEFAULT 0,
+    credit_at INTEGER NOT NULL,
+    PRIMARY KEY (potluck, member)
+);
+
+-- Machines an admin sent away, though their owner is still welcome.
+CREATE TABLE IF NOT EXISTS barred (
+    potluck INTEGER NOT NULL REFERENCES potlucks,
+    key     TEXT NOT NULL,
+    PRIMARY KEY (potluck, key)
+);
+
+CREATE TABLE IF NOT EXISTS builds (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    potluck     INTEGER NOT NULL REFERENCES potlucks,
+    client      INTEGER NOT NULL REFERENCES members,
+    worker      TEXT NOT NULL,
+    worker_name TEXT NOT NULL,
+    owner       INTEGER NOT NULL REFERENCES members,
+    speed       REAL NOT NULL,
+    derivation  TEXT NOT NULL,
+    inputs      TEXT NOT NULL,
+    system      TEXT NOT NULL,
+    placed      INTEGER NOT NULL,
+    started     INTEGER,
+    ended       INTEGER,
+    cpu_seconds REAL,
+    outcome     TEXT
+);
+CREATE INDEX IF NOT EXISTS builds_by_derivation ON builds (derivation);
+CREATE INDEX IF NOT EXISTS builds_by_potluck ON builds (potluck, id);
+
+-- What the leaderboard adds up, one row for a member's day.
+CREATE TABLE IF NOT EXISTS tallies (
+    potluck INTEGER NOT NULL REFERENCES potlucks,
+    member  INTEGER NOT NULL REFERENCES members,
+    day     INTEGER NOT NULL,
+    brought REAL NOT NULL DEFAULT 0,
+    eaten   REAL NOT NULL DEFAULT 0,
+    standby REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (potluck, member, day)
+);
+";
+
+pub struct Store {
+    db: Connection,
+}
+
+#[derive(Clone, Debug)]
+pub struct Potluck {
+    pub id: PotluckId,
+    pub slug: String,
+    pub name: String,
+    pub invite: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Membership {
+    pub member: MemberId,
+    pub name: String,
+    pub role: Role,
+    /// Faded to the moment of the question.
+    pub credit: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Admin,
+    Member,
+}
+
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub key: EndpointId,
+    pub member: MemberId,
+    pub name: String,
+    pub paused: bool,
+    pub seen: Time,
+}
+
+/// A build that was handed to a worker, now or in the past.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: JobId,
+    pub potluck: PotluckId,
+    pub client: MemberId,
+    pub worker: String,
+    pub worker_name: String,
+    pub owner: MemberId,
+    pub speed: f64,
+    pub derivation: String,
+    pub inputs: Vec<String>,
+    pub system: String,
+    pub placed: Time,
+    pub started: Option<Time>,
+    pub ended: Option<Time>,
+    pub cpu_seconds: Option<f64>,
+    pub outcome: Option<String>,
+}
+
+/// A member's last days, in CPU-seconds of the reference machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub brought: f64,
+    pub eaten: f64,
+    pub standby: f64,
+}
+
+/// One side of a ledger entry.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry {
+    Brought(f64),
+    Eaten(f64),
+    Standby(f64),
+}
+
+const JOB_COLUMNS: &str = "id, potluck, client, worker, worker_name, owner, speed, derivation, \
+     inputs, system, placed, started, ended, cpu_seconds, outcome";
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::prepare(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn in_memory() -> Self {
+        Self::prepare(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn prepare(db: Connection) -> Result<Self> {
+        db.pragma_update(None, "journal_mode", "wal")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db })
+    }
+
+    // Members, their machines and their browsers.
+
+    pub fn add_member(&self, name: &str, now: Time) -> Result<MemberId> {
+        self.db.execute(
+            "INSERT INTO members (name, created) VALUES (?1, ?2)",
+            params![name, now],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn member_name(&self, member: MemberId) -> Result<String> {
+        Ok(self
+            .db
+            .query_row("SELECT name FROM members WHERE id = ?1", [member], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn add_machine(
+        &self,
+        key: EndpointId,
+        member: MemberId,
+        name: &str,
+        now: Time,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO machines (key, member, name, added, seen) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![key.to_string(), member, name, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn machine(&self, key: EndpointId) -> Result<Option<Machine>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT key, member, name, paused, seen FROM machines WHERE key = ?1",
+                [key.to_string()],
+                machine,
+            )
+            .optional()?)
+    }
+
+    pub fn machines(&self, member: MemberId) -> Result<Vec<Machine>> {
+        let mut query = self.db.prepare(
+            "SELECT key, member, name, paused, seen FROM machines WHERE member = ?1 ORDER BY added",
+        )?;
+        let rows = query.query_map([member], machine)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A machine said hello, by the name it has today.
+    pub fn saw_machine(&self, key: EndpointId, name: &str, now: Time) -> Result<()> {
+        self.db.execute(
+            "UPDATE machines SET name = ?2, seen = ?3 WHERE key = ?1",
+            params![key.to_string(), name, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn pause_machine(&self, key: EndpointId, paused: bool) -> Result<()> {
+        self.db.execute(
+            "UPDATE machines SET paused = ?2 WHERE key = ?1",
+            params![key.to_string(), paused],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_machine(&self, key: EndpointId) -> Result<()> {
+        self.db
+            .execute("DELETE FROM machines WHERE key = ?1", [key.to_string()])?;
+        Ok(())
+    }
+
+    /// The token is as good as a password, so the file has its hash.
+    pub fn add_session(&self, token: &str, member: MemberId) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO sessions (token, member) VALUES (?1, ?2)",
+            params![hash(token), member],
+        )?;
+        Ok(())
+    }
+
+    pub fn session(&self, token: &str) -> Result<Option<MemberId>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT member FROM sessions WHERE token = ?1",
+                [hash(token)],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    // Potlucks and who is in them.
+
+    pub fn add_potluck(
+        &self,
+        slug: &str,
+        name: &str,
+        invite: &str,
+        now: Time,
+    ) -> Result<PotluckId> {
+        self.db.execute(
+            "INSERT INTO potlucks (slug, name, invite, created) VALUES (?1, ?2, ?3, ?4)",
+            params![slug, name, invite, now],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn potluck_by_slug(&self, slug: &str) -> Result<Option<Potluck>> {
+        self.one_potluck("slug = ?1", slug)
+    }
+
+    pub fn potluck_by_invite(&self, invite: &str) -> Result<Option<Potluck>> {
+        self.one_potluck("invite = ?1", invite)
+    }
+
+    fn one_potluck(&self, condition: &str, value: &str) -> Result<Option<Potluck>> {
+        let query = format!("SELECT id, slug, name, invite FROM potlucks WHERE {condition}");
+        Ok(self.db.query_row(&query, [value], potluck).optional()?)
+    }
+
+    /// The member's potlucks, in the order they were joined.
+    pub fn potlucks(&self, member: MemberId) -> Result<Vec<Potluck>> {
+        let mut query = self.db.prepare(
+            "SELECT id, slug, name, invite FROM potlucks
+             JOIN memberships ON potluck = id WHERE member = ?1 ORDER BY joined, id",
+        )?;
+        let rows = query.query_map([member], potluck)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_invite(&self, potluck: PotluckId, invite: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE potlucks SET invite = ?2 WHERE id = ?1",
+            params![potluck, invite],
+        )?;
+        Ok(())
+    }
+
+    /// Joining twice changes nothing.
+    pub fn add_membership(
+        &self,
+        potluck: PotluckId,
+        member: MemberId,
+        role: Role,
+        now: Time,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO memberships (potluck, member, admin, joined, credit_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![potluck, member, role == Role::Admin, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_role(&self, potluck: PotluckId, member: MemberId, role: Role) -> Result<()> {
+        self.db.execute(
+            "UPDATE memberships SET admin = ?3 WHERE potluck = ?1 AND member = ?2",
+            params![potluck, member, role == Role::Admin],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_membership(&self, potluck: PotluckId, member: MemberId) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM memberships WHERE potluck = ?1 AND member = ?2",
+            params![potluck, member],
+        )?;
+        Ok(())
+    }
+
+    pub fn memberships(&self, potluck: PotluckId, now: Time) -> Result<Vec<Membership>> {
+        let mut query = self.db.prepare(
+            "SELECT member, name, admin, credit, credit_at FROM memberships
+             JOIN members ON id = member WHERE potluck = ?1 ORDER BY joined, member",
+        )?;
+        let rows = query.query_map([potluck], |row| {
+            let admin: bool = row.get(2)?;
+            Ok(Membership {
+                member: row.get(0)?,
+                name: row.get(1)?,
+                role: if admin { Role::Admin } else { Role::Member },
+                credit: credit::fade(row.get(3)?, now - row.get::<_, Time>(4)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn membership(
+        &self,
+        potluck: PotluckId,
+        member: MemberId,
+        now: Time,
+    ) -> Result<Option<Membership>> {
+        let all = self.memberships(potluck, now)?;
+        Ok(all.into_iter().find(|one| one.member == member))
+    }
+
+    pub fn bar_machine(&self, potluck: PotluckId, key: EndpointId) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO barred (potluck, key) VALUES (?1, ?2)",
+            params![potluck, key.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The potlucks a machine works for: its owner's, less the ones that
+    /// sent the machine away.
+    pub fn potlucks_of_machine(&self, machine: &Machine) -> Result<Vec<PotluckId>> {
+        let mut query = self.db.prepare(
+            "SELECT potluck FROM memberships AS m WHERE member = ?1 AND NOT EXISTS
+             (SELECT 1 FROM barred AS b WHERE b.potluck = m.potluck AND key = ?2)
+             ORDER BY joined, potluck",
+        )?;
+        let rows = query.query_map(params![machine.member, machine.key.to_string()], |row| {
+            row.get(0)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // Builds.
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_job(
+        &self,
+        potluck: PotluckId,
+        client: MemberId,
+        worker: &Machine,
+        speed: f64,
+        build: &Build,
+        now: Time,
+    ) -> Result<JobId> {
+        self.db.execute(
+            "INSERT INTO builds (potluck, client, worker, worker_name, owner, speed, derivation,
+                                 inputs, system, placed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                potluck,
+                client,
+                worker.key.to_string(),
+                worker.name,
+                worker.member,
+                speed,
+                build.derivation,
+                serde_json::to_string(&build.inputs)?,
+                build.system,
+                now
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid() as JobId)
+    }
+
+    pub fn job(&self, id: JobId) -> Result<Option<Job>> {
+        let query = format!("SELECT {JOB_COLUMNS} FROM builds WHERE id = ?1");
+        Ok(self.db.query_row(&query, [id as i64], job).optional()?)
+    }
+
+    pub fn start_job(&self, id: JobId, now: Time) -> Result<()> {
+        self.db.execute(
+            "UPDATE builds SET started = ?2 WHERE id = ?1 AND started IS NULL",
+            params![id as i64, now],
+        )?;
+        Ok(())
+    }
+
+    /// Jobs that were under way when the coordinator stopped.
+    pub fn unfinished_jobs(&self) -> Result<Vec<Job>> {
+        let query = format!("SELECT {JOB_COLUMNS} FROM builds WHERE ended IS NULL");
+        let mut query = self.db.prepare(&query)?;
+        let rows = query.query_map([], job)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// True if this was the end of the job, and not a second report.
+    pub fn end_job(&self, id: JobId, cpu_seconds: Option<f64>, now: Time) -> Result<bool> {
+        let changed = self.db.execute(
+            "UPDATE builds SET ended = ?2, cpu_seconds = ?3 WHERE id = ?1 AND ended IS NULL",
+            params![id as i64, now, cpu_seconds],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub fn set_outcome(&self, id: JobId, client: MemberId, outcome: Outcome) -> Result<()> {
+        let outcome = match outcome {
+            Outcome::Built => "built",
+            Outcome::Failed => "failed",
+        };
+        self.db.execute(
+            "UPDATE builds SET outcome = ?3 WHERE id = ?1 AND client = ?2",
+            params![id as i64, client, outcome],
+        )?;
+        Ok(())
+    }
+
+    /// The latest builds, newest first.
+    pub fn recent_jobs(&self, potluck: PotluckId, limit: u32) -> Result<Vec<Job>> {
+        let query = format!(
+            "SELECT {JOB_COLUMNS} FROM builds WHERE potluck = ?1 ORDER BY id DESC LIMIT ?2"
+        );
+        let mut query = self.db.prepare(&query)?;
+        let rows = query.query_map(params![potluck, limit], job)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The machines that have built a derivation.
+    pub fn built_by(&self, derivation: &str) -> Result<Vec<EndpointId>> {
+        let mut query = self.db.prepare(
+            "SELECT DISTINCT worker FROM builds WHERE derivation = ?1 AND outcome = 'built'",
+        )?;
+        let rows = query.query_map([derivation], |row| row.get::<_, String>(0))?;
+        let mut keys = Vec::new();
+        for key in rows {
+            keys.extend(key?.parse::<EndpointId>().ok());
+        }
+        Ok(keys)
+    }
+
+    // The ledger.
+
+    pub fn enter(
+        &self,
+        potluck: PotluckId,
+        member: MemberId,
+        entry: Entry,
+        now: Time,
+    ) -> Result<()> {
+        // Somebody who was removed while their build ran has no balance.
+        let Some(membership) = self.membership(potluck, member, now)? else {
+            return Ok(());
+        };
+
+        let (change, tally) = match entry {
+            Entry::Brought(worth) => (
+                worth,
+                Tally {
+                    brought: worth,
+                    ..Tally::default()
+                },
+            ),
+            Entry::Eaten(worth) => (
+                -worth,
+                Tally {
+                    eaten: worth,
+                    ..Tally::default()
+                },
+            ),
+            Entry::Standby(worth) => (
+                worth,
+                Tally {
+                    standby: worth,
+                    ..Tally::default()
+                },
+            ),
+        };
+
+        self.db.execute(
+            "UPDATE memberships SET credit = ?3, credit_at = ?4
+             WHERE potluck = ?1 AND member = ?2",
+            params![potluck, member, membership.credit + change, now],
+        )?;
+        self.db.execute(
+            "INSERT INTO tallies (potluck, member, day, brought, eaten, standby)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT DO UPDATE SET brought = brought + excluded.brought,
+                                       eaten = eaten + excluded.eaten,
+                                       standby = standby + excluded.standby",
+            params![
+                potluck,
+                member,
+                now / DAY,
+                tally.brought,
+                tally.eaten,
+                tally.standby
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// What a member brought and ate in the last days.
+    pub fn tally(
+        &self,
+        potluck: PotluckId,
+        member: MemberId,
+        days: i64,
+        now: Time,
+    ) -> Result<Tally> {
+        Ok(self.db.query_row(
+            "SELECT total(brought), total(eaten), total(standby) FROM tallies
+             WHERE potluck = ?1 AND member = ?2 AND day > ?3",
+            params![potluck, member, now / DAY - days],
+            |row| {
+                Ok(Tally {
+                    brought: row.get(0)?,
+                    eaten: row.get(1)?,
+                    standby: row.get(2)?,
+                })
+            },
+        )?)
+    }
+}
+
+/// A name as it goes into a link.
+pub fn slug(name: &str) -> Result<String> {
+    let words: Vec<String> = name
+        .split(|letter: char| !letter.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if words.is_empty() {
+        bail!("a potluck's name needs a letter or a digit");
+    }
+
+    Ok(words.join("-"))
+}
+
+fn hash(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn potluck(row: &Row) -> rusqlite::Result<Potluck> {
+    Ok(Potluck {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        invite: row.get(3)?,
+    })
+}
+
+fn machine(row: &Row) -> rusqlite::Result<Machine> {
+    let key: String = row.get(0)?;
+    let key = key.parse().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+
+    Ok(Machine {
+        key,
+        member: row.get(1)?,
+        name: row.get(2)?,
+        paused: row.get(3)?,
+        seen: row.get(4)?,
+    })
+}
+
+fn job(row: &Row) -> rusqlite::Result<Job> {
+    let inputs: String = row.get(8)?;
+
+    Ok(Job {
+        id: row.get::<_, i64>(0)? as JobId,
+        potluck: row.get(1)?,
+        client: row.get(2)?,
+        worker: row.get(3)?,
+        worker_name: row.get(4)?,
+        owner: row.get(5)?,
+        speed: row.get(6)?,
+        derivation: row.get(7)?,
+        inputs: serde_json::from_str(&inputs).unwrap_or_default(),
+        system: row.get(9)?,
+        placed: row.get(10)?,
+        started: row.get(11)?,
+        ended: row.get(12)?,
+        cpu_seconds: row.get(13)?,
+        outcome: row.get(14)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WEEK: Time = 7 * DAY;
+
+    /// A potluck with one member, at time zero.
+    fn club() -> (Store, PotluckId, MemberId) {
+        let store = Store::in_memory();
+        let member = store.add_member("ada", 0).unwrap();
+        let potluck = store.add_potluck("club", "Club", "club-1", 0).unwrap();
+        store
+            .add_membership(potluck, member, Role::Admin, 0)
+            .unwrap();
+        (store, potluck, member)
+    }
+
+    // An entry lands on the balance as it has faded by then, so entries
+    // a week apart do not simply add up.
+    #[test]
+    fn entries_fade_in_order() {
+        let (store, potluck, member) = club();
+        store
+            .enter(potluck, member, Entry::Brought(100.0), 0)
+            .unwrap();
+        store
+            .enter(potluck, member, Entry::Eaten(20.0), WEEK)
+            .unwrap();
+
+        let credit = |now| {
+            store
+                .membership(potluck, member, now)
+                .unwrap()
+                .unwrap()
+                .credit
+        };
+        assert!((credit(WEEK) - 30.0).abs() < 1e-9);
+        assert!((credit(2 * WEEK) - 15.0).abs() < 1e-9);
+    }
+
+    // The leaderboard counts a day for as many days as were asked for,
+    // and does not fade.
+    #[test]
+    fn a_tally_is_for_the_last_days() {
+        let (store, potluck, member) = club();
+        store
+            .enter(potluck, member, Entry::Brought(5.0), 0)
+            .unwrap();
+        store
+            .enter(potluck, member, Entry::Standby(1.0), 6 * DAY)
+            .unwrap();
+
+        let tally = |now| store.tally(potluck, member, 7, now).unwrap();
+        assert_eq!(tally(6 * DAY).brought, 5.0);
+        assert_eq!(tally(7 * DAY).brought, 0.0);
+        assert_eq!(tally(7 * DAY).standby, 1.0);
+    }
+
+    // A machine barred from one potluck still works for its owner's
+    // other one.
+    #[test]
+    fn a_barred_machine_keeps_its_other_potlucks() {
+        let (store, first, member) = club();
+        let second = store.add_potluck("two", "Two", "two-1", 0).unwrap();
+        store
+            .add_membership(second, member, Role::Member, 1)
+            .unwrap();
+
+        let key = potluck_protocol::SecretKey::from_bytes(&[1; 32]).public();
+        store.add_machine(key, member, "laptop", 0).unwrap();
+        let machine = store.machine(key).unwrap().unwrap();
+        assert_eq!(
+            store.potlucks_of_machine(&machine).unwrap(),
+            [first, second]
+        );
+
+        store.bar_machine(first, key).unwrap();
+        assert_eq!(store.potlucks_of_machine(&machine).unwrap(), [second]);
+    }
+
+    // Names become links, and a name with nothing to link is refused.
+    #[test]
+    fn names_become_slugs() {
+        assert_eq!(slug("Sunday Builders!").unwrap(), "sunday-builders");
+        assert!(slug("!!!").is_err());
+    }
+}

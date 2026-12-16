@@ -148,8 +148,6 @@ pub struct Build {
     pub inputs: Vec<String>,
     pub system: String,
     pub features: BTreeSet<String>,
-    /// The computer that asks. A worker on the same computer is no help.
-    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,7 +176,10 @@ pub struct Offer {
     pub speed: f64,
     pub relay: Option<RelayUrl>,
     pub kind: WorkerKind,
-    pub host: Option<String>,
+    /// Jobs under way. The coordinator may have restarted since, and
+    /// learns from this which slots are taken.
+    #[serde(default)]
+    pub running: Vec<JobId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,8 +250,16 @@ mod tests {
         let key = SecretKey::generate();
         let signature = key.sign(&challenge_text("one"));
 
-        assert!(key.public().verify(&challenge_text("one"), &signature).is_ok());
-        assert!(key.public().verify(&challenge_text("two"), &signature).is_err());
+        assert!(
+            key.public()
+                .verify(&challenge_text("one"), &signature)
+                .is_ok()
+        );
+        assert!(
+            key.public()
+                .verify(&challenge_text("two"), &signature)
+                .is_err()
+        );
         assert!(
             SecretKey::generate()
                 .public()
