@@ -73,11 +73,12 @@ pub struct Listed {
     /// The cores of each machine online, the largest first.
     pub machines: Vec<f64>,
     pub systems: BTreeSet<String>,
-    /// CPU-seconds built for each other in the last seven days.
-    pub built: f64,
+    /// The builds of the last seven days, those between one member's own
+    /// machines included.
+    pub week: store::Made,
 }
 
-/// How far back `Listed::built` goes.
+/// How far back `Listed::week` goes.
 const LISTED_DAYS: i64 = 7;
 
 /// A job that holds a slot.
@@ -497,13 +498,9 @@ impl Pool {
         let mut result = Vec::new();
         for potluck in self.store.listed_potlucks()? {
             let members = self.store.memberships(potluck.id, now)?;
-            let mut built = 0.0;
             let mut machines = Vec::new();
             let mut systems = BTreeSet::new();
             for one in &members {
-                let tally = self.store.tally(potluck.id, one.member, LISTED_DAYS, now)?;
-                built += tally.brought;
-
                 for machine in self.store.machines(one.member)? {
                     let online = self.online.get(&machine.key);
                     let Some(offer) = online.and_then(|online| online.offer.as_ref()) else {
@@ -527,7 +524,9 @@ impl Pool {
                 members: members.len(),
                 machines,
                 systems,
-                built,
+                week: self
+                    .store
+                    .made_since(potluck.id, now - LISTED_DAYS * store::DAY)?,
             });
         }
 
@@ -1173,7 +1172,7 @@ mod tests {
             members: 2,
             machines: vec![4.0],
             systems: BTreeSet::from([SYSTEM.to_string()]),
-            built: 0.0,
+            week: store::Made::default(),
         };
         assert_eq!(listed, [expected]);
 
@@ -1203,5 +1202,33 @@ mod tests {
         };
         assert_eq!(made(club.potluck.id), expected);
         assert_eq!(made(club.potluck.id + 1), store::Made::default());
+    }
+
+    // The public list counts every build of the week that worked, also one
+    // that went to another machine of the same member, which earns nothing.
+    #[test]
+    fn the_public_list_counts_builds() {
+        const LAPTOP: u8 = 9;
+        let mut club = Club::new();
+        club.pool
+            .set_listing(club.potluck.id, Listing::Listed)
+            .unwrap();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let ada = club.pool.store.machine(key(ADA)).unwrap().unwrap().member;
+        club.pool
+            .store
+            .add_machine(key(LAPTOP), ada, "laptop", 0)
+            .unwrap();
+
+        let job = club.placed(LAPTOP, "own", 0).job;
+        club.pool.started(key(ADA), job, 1).unwrap();
+        club.pool.ended(key(ADA), job, 3.0, 2).unwrap();
+        let outcome = Outcome::Built;
+        club.pool
+            .ask(key(LAPTOP), "laptop", Question::Outcome { job, outcome }, 2);
+
+        let week = |now| club.pool.listed(now).unwrap()[0].week.builds;
+        assert_eq!(week(2), 1);
+        assert_eq!(week(30 * store::DAY), 0);
     }
 }

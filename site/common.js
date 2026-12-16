@@ -72,15 +72,15 @@ export function onSubmit(form, act) {
   });
 }
 
-/** How far below its button a note opens. */
+/** Between a note and the words that open it. */
 const NOTE_GAP = 6;
 
 /** Keeps a note off the window's edge. */
 const NOTE_MARGIN = 12;
 
 /**
- * The box that puts a potluck on the public list, and a note that says
- * what strangers then see. The note names all that the server gives out.
+ * The box that puts a potluck on the public list. Its words open a note
+ * that says what strangers then see, which is all the server gives out.
  */
 export function listingBox(attributes) {
   const note = html(
@@ -89,30 +89,31 @@ export function listingBox(attributes) {
     html(
       "p",
       {},
-      "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and the CPU time built this week.",
+      "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and how many builds they did this week in how much CPU time.",
     ),
     html("p", {}, "Nobody else sees people, machine names, builds or the invite."),
     html("p", {}, "With only one or two of you, it does show when your machines are on."),
   );
-  const open = html("button", { type: "button", class: "hint" }, "What is shown?");
+  const words = "Show in the public list";
+  const open = html("button", { type: "button", class: "hint" }, words);
   open.popoverTargetElement = note;
   note.addEventListener("toggle", () => {
-    const { left, bottom } = open.getBoundingClientRect();
+    const { left, top, bottom } = open.getBoundingClientRect();
     const { clientWidth, clientHeight } = document.documentElement;
     const within = (wanted, room) => Math.max(NOTE_MARGIN, Math.min(wanted, room - NOTE_MARGIN));
     note.style.left = `${within(left, clientWidth - note.offsetWidth)}px`;
-    note.style.top = `${within(bottom + NOTE_GAP, clientHeight - note.offsetHeight)}px`;
+
+    // Above its words where there is no room below them.
+    const below = bottom + NOTE_GAP;
+    const fits = below + note.offsetHeight + NOTE_MARGIN <= clientHeight;
+    const wanted = fits ? below : top - NOTE_GAP - note.offsetHeight;
+    note.style.top = `${within(wanted, clientHeight - note.offsetHeight)}px`;
   });
 
   return html(
     "div",
     { class: "tick" },
-    html(
-      "label",
-      {},
-      html("input", { type: "checkbox", ...attributes }),
-      "Show in the public list",
-    ),
+    html("input", { type: "checkbox", "aria-label": words, ...attributes }),
     open,
     note,
   );

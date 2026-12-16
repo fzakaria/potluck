@@ -440,16 +440,8 @@ header.brand img {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
-  margin-block: 14px;
-}
-
-.tick label {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  width: auto;
-  font-weight: 400;
+  margin-block: 14px;
 }
 
 .tick input {
@@ -459,13 +451,16 @@ header.brand img {
   accent-color: var(--accent);
 }
 
+/* Words with more to say. The dots are the only sign. */
 .hint {
   border: 0;
   padding: 0;
   background: none;
-  color: var(--muted);
+  color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 4px;
   cursor: default;
 }
 

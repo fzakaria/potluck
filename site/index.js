@@ -52,16 +52,20 @@ onSubmit($("join"), async ({ invite }) => {
 /** How many of a potluck's pots fit in its row. */
 const POTS_SHOWN = 6;
 
+/** CPU time below this many seconds is left out. */
+const WORTH_SAYING = 60;
+
 const count = (number, thing) => `${number} ${thing}${number === 1 ? "" : "s"}`;
 
-function listedRow({ name, members, machines, systems, built }, index) {
+function listedRow({ name, members, machines, systems, week }, index) {
   const cores = Math.round(machines.reduce((sum, cpus) => sum + cpus, 0));
   const facts = [
     count(members, "member"),
     count(machines.length, "machine"),
     systems.join(", "),
-    `${cpuTime(built)} built this week`,
-  ];
+    `${count(week.builds, "build")} this week`,
+    week.cost >= WORTH_SAYING && `${cpuTime(week.cost)} of CPU time`,
+  ].filter(Boolean);
   return html(
     "li",
     {},

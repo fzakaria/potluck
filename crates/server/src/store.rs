@@ -16,7 +16,7 @@ pub type PotluckId = i64;
 /// Seconds since 1970.
 pub type Time = i64;
 
-const DAY: Time = 24 * 3600;
+pub const DAY: Time = 24 * 3600;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS members (
@@ -539,12 +539,17 @@ impl Store {
             "SELECT count(*), total(cpu_seconds * speed) FROM builds
              WHERE potluck = ?1 AND worker = ?2 AND outcome = 'built'",
             params![potluck, worker.to_string()],
-            |row| {
-                Ok(Made {
-                    builds: row.get(0)?,
-                    cost: row.get(1)?,
-                })
-            },
+            made,
+        )?)
+    }
+
+    /// What a potluck's machines have built since a moment.
+    pub fn made_since(&self, potluck: PotluckId, since: Time) -> Result<Made> {
+        Ok(self.db.query_row(
+            "SELECT count(*), total(cpu_seconds * speed) FROM builds
+             WHERE potluck = ?1 AND ended > ?2 AND outcome = 'built'",
+            params![potluck, since],
+            made,
         )?)
     }
 
@@ -664,6 +669,13 @@ fn hash(token: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn made(row: &Row) -> rusqlite::Result<Made> {
+    Ok(Made {
+        builds: row.get(0)?,
+        cost: row.get(1)?,
+    })
 }
 
 fn potluck(row: &Row) -> rusqlite::Result<Potluck> {
