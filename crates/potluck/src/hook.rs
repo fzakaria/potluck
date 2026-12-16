@@ -19,7 +19,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{net::UnixStream, process::parent_id},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, ChildStdin, Command, Stdio},
     thread,
@@ -39,6 +39,8 @@ const BUILDERS: &str = "builders";
 /// every input, the compiler included.
 const BUILDERS_USE_SUBSTITUTES: &str = "builders-use-substitutes";
 const ENABLED: &str = "true";
+
+const NIX: &str = "nix";
 
 /// What nix-daemon calls a question.
 const TRY: &str = "try";
@@ -61,9 +63,10 @@ const MAX_STRING: u64 = 16 * 1024 * 1024;
 pub struct Options {
     #[arg(long, value_enum, default_value_t = Prefer::Here)]
     prefer: Prefer,
-    /// Nix, whose own hook does the copying and the building.
-    #[arg(long, default_value = "nix")]
-    nix: PathBuf,
+    /// Nix, whose own hook does the copying and the building. The default
+    /// is the one that started this hook.
+    #[arg(long)]
+    nix: Option<PathBuf>,
     /// nix-daemon's last argument.
     verbosity: String,
 }
@@ -317,6 +320,20 @@ impl OwnBuilders {
     }
 }
 
+/// The Nix that started this hook. Outside NixOS nix-daemon has no `nix`
+/// on its PATH, but nix-daemon is a link to `nix`, so the running program
+/// is the one to use, in the same version.
+fn callers_nix() -> PathBuf {
+    let caller = fs::read_link(format!("/proc/{}/exe", parent_id()));
+    nix_or_path(caller.ok())
+}
+
+fn nix_or_path(caller: Option<PathBuf>) -> PathBuf {
+    caller
+        .filter(|program| program.file_name().is_some_and(|name| name == NIX))
+        .unwrap_or_else(|| NIX.into())
+}
+
 /// A `nix __build-remote` of our own.
 struct NixHook {
     child: Child,
@@ -331,7 +348,7 @@ impl NixHook {
         builders: Option<&str>,
     ) -> Result<Self> {
         // File descriptors 4 and 5, the build's log, are inherited.
-        let mut child = Command::new(&options.nix)
+        let mut child = Command::new(options.nix.clone().unwrap_or_else(callers_nix))
             .args(["__build-remote", &options.verbosity])
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
@@ -567,6 +584,16 @@ mod tests {
         assert_eq!(pool, ["the-machine", "true", "4"]);
         let own: Vec<String> = replayed(None);
         assert_eq!(own, ["@/etc/nix/machines", "false", "4"]);
+    }
+
+    // The hook runs the Nix that started the hook. Started by anything
+    // else, such as a shell, the hook falls back on PATH.
+    #[test]
+    fn the_callers_nix_is_used() {
+        let nix = PathBuf::from("/nix/store/abc-nix/bin/nix");
+        assert_eq!(nix_or_path(Some(nix.clone())), nix);
+        assert_eq!(nix_or_path(Some("/bin/bash".into())), Path::new("nix"));
+        assert_eq!(nix_or_path(None), Path::new("nix"));
     }
 
     // The graph's edges come from the derivation's own file. Outputs and

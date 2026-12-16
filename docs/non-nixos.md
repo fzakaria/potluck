@@ -1,6 +1,16 @@
 # What about non-NixOS?
 
-Any Nix on Linux will do, on x86_64 or ARM. Install potluck and join:
+Any Nix on Linux will do, on x86_64 or ARM. Turn flakes on, and the
+cache that has potluck ready built:
+
+```ini
+# /etc/nix/nix.conf
+experimental-features = nix-command flakes
+extra-substituters = https://potluck.cachix.org
+extra-trusted-public-keys = potluck.cachix.org-1:kKQuFH3Qba1r6UKfl3mEv5W6/IYAcDBbV1jIc9mTkmY=
+```
+
+Restart nix-daemon, then install potluck and join:
 
 ```console
 $ nix profile install github:fzakaria/potluck
@@ -52,7 +62,7 @@ The same option works for `nix develop`, `nix-build` and the rest.
 Install potluck for the whole machine and run the daemon as a service:
 
 ```console
-$ sudo nix profile install --profile /nix/var/nix/profiles/default github:fzakaria/potluck
+$ sudo -i nix profile install --profile /nix/var/nix/profiles/default github:fzakaria/potluck
 ```
 
 ```ini
