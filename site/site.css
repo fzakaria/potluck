@@ -419,14 +419,6 @@ header.brand img {
   border-style: dashed;
 }
 
-.tab p {
-  margin-bottom: 12px;
-}
-
-.tab .small {
-  margin: 10px 0 0;
-}
-
 .button {
   background: var(--accent);
   color: var(--on-accent);
@@ -661,6 +653,59 @@ details {
 
 summary {
   cursor: pointer;
+}
+
+/* White in both themes, since cameras want dark on light. */
+.qr {
+  display: block;
+  width: 200px;
+  height: 200px;
+  margin: 10px 0 16px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+/* The page that lends a tab. */
+#cup {
+  width: 96px;
+  height: 100px;
+  margin-bottom: 8px;
+}
+
+#cup .steam {
+  visibility: hidden;
+}
+
+#cup.cooking .steam {
+  visibility: visible;
+}
+
+#cup .cup {
+  fill: var(--plum);
+}
+
+#cup .handle {
+  fill: none;
+  stroke: var(--plum);
+  stroke-width: 5;
+}
+
+#start {
+  margin-top: 18px;
+}
+
+.status {
+  margin-top: 16px;
+}
+
+.status:empty {
+  display: none;
+}
+
+.earned {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 14px;
 }
 
 .sections {

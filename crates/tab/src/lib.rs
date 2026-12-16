@@ -69,10 +69,10 @@ impl Tab {
         self.key.public().to_string()
     }
 
-    /// The coordinator's challenge, signed. The signature is in the form
-    /// that the protocol's JSON has.
-    pub fn sign(&self, nonce: &str) -> String {
-        self.key.sign(&challenge_text(nonce)).to_string()
+    /// The coordinator's challenge, signed. In the protocol's JSON a
+    /// signature is an array of these bytes.
+    pub fn sign(&self, nonce: &str) -> Vec<u8> {
+        self.key.sign(&challenge_text(nonce)).to_bytes().to_vec()
     }
 
     /// The relay other machines find this tab on.

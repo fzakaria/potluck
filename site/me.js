@@ -84,13 +84,19 @@ async function draw() {
 }
 
 $("make-code").addEventListener("click", async () => {
-  const { code } = await api("code", {});
+  const { code, qr } = await api("code", {});
   const link = `${location.origin}/code/${code}`;
   $("new-code").replaceChildren(
-    html("p", { class: "small" }, "On a machine:"),
-    command(`${RUN} link ${link}`),
-    html("p", { class: "small" }, "Or open this in another browser:"),
+    html("p", { class: "small" }, "On a phone, scan this with the camera:"),
+    html("img", {
+      class: "qr",
+      src: `data:image/svg+xml,${encodeURIComponent(qr)}`,
+      alt: "The link below, as a QR code",
+    }),
+    html("p", { class: "small" }, "Or open the link in the other browser:"),
     command(link),
+    html("p", { class: "small" }, "On a machine, run:"),
+    command(`${RUN} link ${link}`),
   );
 });
 

@@ -267,4 +267,22 @@ mod tests {
                 .is_err()
         );
     }
+
+    // The tab writes this message without the Rust types, so its form must
+    // not change by itself: the signature is an array of 64 numbers.
+    #[test]
+    fn a_signature_is_an_array_of_bytes() {
+        const SIGNATURE_BYTES: usize = 64;
+        let key = SecretKey::from_bytes(&[7; 32]);
+        let hello = ToCoordinator::Hello {
+            key: key.public(),
+            signature: key.sign(&challenge_text("nonce")),
+            name: "tab".into(),
+        };
+
+        let json = serde_json::to_value(&hello).unwrap();
+        assert_eq!(json["type"], "hello");
+        assert_eq!(json["key"], key.public().to_string());
+        assert_eq!(json["signature"].as_array().unwrap().len(), SIGNATURE_BYTES);
+    }
 }

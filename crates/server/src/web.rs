@@ -16,6 +16,7 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt};
 use potluck_protocol::{EndpointId, Offer};
+use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::WatchStream;
 
@@ -51,6 +52,7 @@ pub fn routes() -> Router<App> {
         .route("/potluck/{slug}/remove-machine", post(bar_machine))
         .route("/machine/pause", post(pause_machine))
         .route("/machine/remove", post(remove_machine))
+        .route("/tab", get(tab))
         .route("/events", get(events))
 }
 
@@ -202,10 +204,31 @@ struct Code {
     code: String,
 }
 
-async fn make_code(State(app): State<App>, visitor: Visitor) -> Reply<Json<Code>> {
+#[derive(Serialize)]
+struct NewCode {
+    code: String,
+    /// The code's link as an SVG, for a phone's camera.
+    qr: String,
+}
+
+async fn make_code(State(app): State<App>, visitor: Visitor) -> Reply<Json<NewCode>> {
     let member = visitor.member()?;
     let code = app.pool().make_code(member, now());
-    Ok(Json(Code { code }))
+    let qr = qr(&format!("{}/code/{code}", app.url));
+    Ok(Json(NewCode { code, qr }))
+}
+
+/// A picture of a link. A link too long for one gets none, and the page
+/// still shows its text.
+fn qr(link: &str) -> String {
+    const PIXELS: u32 = 200;
+    QrCode::new(link)
+        .map(|code| {
+            code.render::<svg::Color>()
+                .min_dimensions(PIXELS, PIXELS)
+                .build()
+        })
+        .unwrap_or_default()
 }
 
 async fn sign_in(State(app): State<App>, Json(body): Json<Code>) -> Reply<Response> {
@@ -608,6 +631,18 @@ async fn events(
     let changes = WatchStream::new(app.pool().changes());
     let events = changes.map(|count| Ok(Event::default().data(count.to_string())));
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Serialize)]
+struct Tab {
+    relay: Option<String>,
+}
+
+/// What a tab needs to know before it starts.
+async fn tab(State(app): State<App>) -> Json<Tab> {
+    Json(Tab {
+        relay: app.relay.as_deref().map(String::from),
+    })
 }
 
 /// What people call a derivation: its file name, without the hash.

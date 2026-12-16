@@ -69,7 +69,16 @@
         };
 
         # the pages
-        site = import ./nix/site.nix { inherit pkgs; };
+        site = import ./nix/site.nix {
+          inherit pkgs;
+          tab = self.packages.${system}.tab-assets;
+        };
+
+        # what a lent tab downloads
+        tab-assets = import ./nix/tab.nix {
+          inherit pkgs guestPkgs;
+          unkernel = "${tabc.packages.${system}.share}/unkernel";
+        };
 
         # puts the coordinator and its pages on a machine over ssh
         deploy = import ./nix/deploy.nix {

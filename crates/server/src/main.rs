@@ -19,13 +19,14 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, header::CACHE_CONTROL},
     routing::any,
 };
 use clap::Parser;
 use pool::Pool;
 use store::{Store, Time};
 use tokio::{net::TcpListener, time};
+use tower::ServiceBuilder;
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
@@ -45,6 +46,10 @@ struct Cli {
     /// The SQLite file.
     #[arg(long, env = "POTLUCK_DATABASE", default_value = "potluck.db")]
     database: PathBuf,
+    /// The relay that tabs meet their clients on. The default is n0's
+    /// public ones.
+    #[arg(long, env = "POTLUCK_RELAY")]
+    relay: Option<String>,
     /// The directory with the pages.
     #[arg(long, env = "POTLUCK_SITE")]
     site: PathBuf,
@@ -54,6 +59,7 @@ struct Cli {
 pub struct App {
     pool: Arc<Mutex<Pool>>,
     url: Arc<str>,
+    relay: Option<Arc<str>>,
 }
 
 impl App {
@@ -78,6 +84,7 @@ async fn main() -> Result<()> {
     let app = App {
         pool: Arc::new(Mutex::new(Pool::new(store, now())?)),
         url: cli.url.trim_end_matches('/').into(),
+        relay: cli.relay.map(Arc::from),
     };
 
     tokio::spawn(tick(app.clone()));
@@ -85,6 +92,13 @@ async fn main() -> Result<()> {
     // A page's path names what it shows, and the same file shows any.
     let page = |name: &str| ServeFile::new(cli.site.join(name));
     let pages = ServeDir::new(&cli.site).append_index_html_on_directories(true);
+    // The directories in here are named after what is in them.
+    let assets = ServiceBuilder::new()
+        .layer(header(
+            "cache-control",
+            "public, max-age=31536000, immutable",
+        ))
+        .service(ServeDir::new(cli.site.join("assets")));
     let router = Router::new()
         .nest("/api", web::routes())
         .route(potluck_protocol::SOCKET_PATH, any(socket::open))
@@ -93,6 +107,7 @@ async fn main() -> Result<()> {
         .route_service("/code/{code}", page("code.html"))
         .route_service("/me", page("me.html"))
         .route_service("/tab", page("tab.html"))
+        .nest_service("/assets", assets)
         .fallback_service(pages)
         // The guest in a tab needs memory that its threads share, which
         // browsers give only to an isolated page.
@@ -101,7 +116,10 @@ async fn main() -> Result<()> {
         .layer(header("referrer-policy", "no-referrer"))
         // Every file in the Nix store is from 1970, so a browser that
         // asked whether a page is newer would be told no for ever.
-        .layer(header("cache-control", "no-store"))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
         .with_state(app);
 
     let listener = TcpListener::bind(cli.listen).await?;

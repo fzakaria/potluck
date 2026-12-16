@@ -12,10 +12,12 @@ clap.workspace = true
 futures-util = "0.3"
 potluck-protocol.workspace = true
 rand = "0.9"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
 tokio-stream = { version = "0.1", features = ["sync"] }
+tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "set-header"] }

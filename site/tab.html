@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lend a tab to Potluck</title>
+    <meta name="description" content="A browser tab that builds Nix packages for your potluck." />
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <script type="module" src="/tab.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="brand">
+        <a class="name" href="/"><img src="/mark.svg" alt="" /> potluck</a>
+        <span class="pool" id="where"><a href="/me">Your machines</a></span>
+      </header>
+
+      <section class="panel narrow">
+        <svg id="cup" viewBox="50 78 72 76" aria-hidden="true">
+          <g class="steam">
+            <path class="wisp" d="M73 102c-5-7 5-11 0-18" />
+            <path class="wisp" d="M85 102c-5-7 5-11 0-18" />
+            <path class="wisp" d="M97 102c-5-7 5-11 0-18" />
+          </g>
+          <ellipse class="saucer" cx="85" cy="146" rx="36" ry="5" />
+          <path class="handle" d="M106 116c16-4 16 18-2 16" />
+          <path class="cup" d="M62 110h46v12a22 22 0 0 1-22 22h-2a22 22 0 0 1-22-22z" />
+          <path class="rim" d="M62 110h46v5H62z" />
+        </svg>
+        <h1>Lend this tab</h1>
+        <p class="lede">
+          The tab runs a small Linux with Nix and takes aarch64 builds while it is open. It is slow
+          next to a real machine, and for a potluck without an ARM machine it is as good as
+          emulating one.
+        </p>
+        <button class="button" type="button" id="start">Start cooking in this tab</button>
+        <p id="status" class="status" aria-live="polite"></p>
+        <div id="sign-in"></div>
+        <p id="building" class="status"></p>
+        <ul id="earned" class="earned"></ul>
+      </section>
+
+      <footer class="foot">
+        <p>
+          Made with ❤️ by <a href="https://fzakaria.com">Farid Zakaria</a> · MIT ·
+          <a href="https://github.com/fzakaria/potluck">GitHub</a>
+        </p>
+        <p><code>@out@</code></p>
+      </footer>
+    </main>
+  </body>
+</html>
