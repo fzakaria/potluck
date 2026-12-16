@@ -292,10 +292,9 @@ export const plainPot = (cpus, colour) =>
 export function seat(machine, colour, open) {
   const { offer, building, paused } = machine;
   const busy = building.length > 0;
-  const more = building.length > 1 ? ` and ${building.length - 1} more` : "";
+  const more = building.length > 1 ? ` +${building.length - 1}` : "";
   const doing = busy ? `${building[0]}${more}` : paused ? "paused" : "free";
   const picture = offer.cpus <= TEACUP_CORES ? teacup(colour, busy) : pot(offer.cpus, colour, busy);
-  const size = [cores(offer.cpus), offer.memory_mib && gigabytes(offer.memory_mib)];
 
   return html(
     "li",
@@ -309,8 +308,12 @@ export function seat(machine, colour, open) {
         )
       : html("div", { class: "pot" }, picture, html("b", {}, machine.name)),
     html("span", {}, machine.owner),
-    html("span", {}, size.filter(Boolean).join(", ")),
-    offer.slots && html("span", {}, `${building.length} of ${offer.slots} builds`),
-    html("span", { class: busy ? "busy" : "idle" }, doing),
+    html(
+      "span",
+      {},
+      cores(offer.cpus),
+      offer.memory_mib && html("span", { class: "memory" }, `, ${gigabytes(offer.memory_mib)}`),
+    ),
+    html("span", { class: busy ? "busy" : "idle", title: busy && building.join(", ") }, doing),
   );
 }

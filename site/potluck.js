@@ -192,16 +192,24 @@ async function refreshDetails() {
   );
 }
 
-async function showDetails(about) {
+/** Open the window, with `action` as a button under the facts. */
+async function showDetails(about, action) {
   shown = about;
+  $("details-actions").replaceChildren(...(action ? [action] : []));
   await refreshDetails();
   $("details").showModal();
 }
 
-const showMachine = (key) =>
+const showMachine = (key, action) =>
   showDetails(({ machines }) => {
     const machine = machines.find((one) => one.key === key);
     return { title: machine?.name, facts: machine && machineFacts(machine) };
+  }, action);
+
+const sendAway = (key) =>
+  sure("Send away", async () => {
+    await api(`${path}/remove-machine`, { key });
+    $("details").close();
   });
 
 const showBuild = (derivation) =>
@@ -232,15 +240,13 @@ async function draw() {
     count === 0
       ? "The table is set and nobody has brought a machine yet."
       : `${count} machine${count > 1 ? "s" : ""} and ${cpus} cores from ${new Set(pool.machines.map(({ owner }) => owner)).size} of ${pool.members.length} members.`;
-  $("pots").classList.toggle("managed", pool.admin);
   $("pots").replaceChildren(
-    ...pool.machines.map((machine) => {
-      const place = seat(machine, colourOf(machine.owner), () => showMachine(machine.key));
-      if (pool.admin && !machine.yours) {
-        place.append(sure("Send away", () => api(`${path}/remove-machine`, { key: machine.key })));
-      }
-      return place;
-    }),
+    ...pool.machines.map((machine) =>
+      seat(machine, colourOf(machine.owner), () => {
+        const others = pool.admin && !machine.yours;
+        showMachine(machine.key, others && sendAway(machine.key));
+      }),
+    ),
   );
 
   // The graph.

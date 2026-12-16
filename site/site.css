@@ -179,7 +179,7 @@ header.brand img {
 }
 
 .table .pitch {
-  padding: 28px 28px 8px;
+  padding: 24px 28px 12px;
 }
 
 .table .lede {
@@ -189,39 +189,44 @@ header.brand img {
 }
 
 .pots {
-  --row: 306px;
-  --columns: 6;
+  --row: 196px;
+  --least: 12%;
 
   display: grid;
-  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(104px, var(--least)), 1fr));
   grid-auto-rows: var(--row);
-  background: url("cloth.svg") repeat 0 0 / 32px var(--row);
+  background: url("cloth.svg") repeat 0 0 / 24px var(--row);
 }
 
 .pots li {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: start;
   text-align: center;
   font-size: 13px;
   line-height: 1.4;
-  padding-inline: 6px;
+  padding-inline: 4px;
 }
 
 .pots svg {
-  width: 170px;
-  height: 154px;
+  width: 100px;
+  height: 90px;
   max-width: 100%;
-  margin-bottom: 32px;
+  margin-bottom: 20px;
 }
 
+/* A row has room for one line of each. */
 .pots b,
 .pots span {
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pots b {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .pots span {
@@ -767,14 +772,17 @@ summary {
   flex: 1 1 260px;
 }
 
-/* Rows with buttons under the pots. */
-.pots.managed {
-  --row: 350px;
+/* Buttons under the pots. The seats stay where they are as people come. */
+.pots.sandbox {
+  --row: 236px;
+  --least: 18%;
+
+  grid-template-columns: repeat(auto-fill, minmax(max(104px, var(--least)), 1fr));
 }
 
-.pots.sandbox {
-  --row: 344px;
-  --columns: 5;
+.seat-actions .quiet {
+  padding: 3px 8px;
+  font-size: 12px;
 }
 
 .seat-actions {
@@ -1006,6 +1014,10 @@ dialog dd {
   overflow-wrap: anywhere;
 }
 
+#details-actions:not(:empty) {
+  margin-top: 16px;
+}
+
 #rotate-row {
   margin-top: 14px;
 }
@@ -1138,10 +1150,6 @@ td:first-child {
   opacity: 0.45;
 }
 
-.pots .quiet {
-  margin-top: 6px;
-}
-
 .foot {
   text-align: center;
   color: var(--muted);
@@ -1173,20 +1181,20 @@ td:first-child {
     grid-row: 2;
   }
 
-  .pots,
-  .pots.sandbox {
-    --columns: 3;
+  /* No room for both. The machine's window has it. */
+  .pots .memory {
+    display: none;
   }
 }
 
 @media (max-width: 480px) {
   .table .pitch {
-    padding: 20px 18px 8px;
+    padding: 18px 18px 14px;
   }
 
-  .pots,
+  /* The buttons are under each other. */
   .pots.sandbox {
-    --columns: 2;
+    --row: 264px;
   }
 
   .board {
