@@ -79,6 +79,10 @@ These steps are for NixOS. [What about non-NixOS?](docs/non-nixos.md)
 What your machine has no room for goes to the pool. `--max-jobs 0` sends
 everything out.
 
+There is nothing else to set. Nobody has to be in `trusted-users`, and
+the machine that builds fetches what it can from its own caches, as if
+`builders-use-substitutes` were on.
+
 What you lend is a limit for all builds together, held by systemd. The
 builds run through the machine's own Nix, in its own store.
 

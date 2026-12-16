@@ -23,6 +23,8 @@ pkgs.testers.runNixOSTest {
       imports = [ (network.home aliceVlan) ];
       # Every build has to leave this machine.
       nix.settings.max-jobs = 0;
+      # Somebody whom Nix does not trust with settings.
+      users.users.ann.isNormalUser = true;
     };
 
     bob = {
@@ -84,6 +86,11 @@ pkgs.testers.runNixOSTest {
     with subtest("plain nix build uses the pool"):
         alice.succeed("nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name plain")
         bob.succeed("ls /nix/store | grep -- -plain$")
+
+    with subtest("somebody outside trusted-users builds with the pool too"):
+        alice.fail("nix config show trusted-users --extra-experimental-features nix-command | grep -w ann")
+        alice.succeed("su - ann -c 'nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name untrusted'")
+        bob.succeed("ls /nix/store | grep -- -untrusted$")
 
     with subtest("without the module, a worker asks sudo and keeps its owner's key"):
         zoe = "su - zoe -c"
