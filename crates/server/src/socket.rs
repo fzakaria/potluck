@@ -68,10 +68,11 @@ async fn serve(app: App, mut socket: WebSocket) -> Result<()> {
             let message = time::timeout(SILENCE, stream.next())
                 .await
                 .context("silent for too long")?;
-            let Some(message) = message else {
+            // A command asks its question and is gone, without goodbye.
+            let Some(Ok(message)) = message else {
                 return Ok(());
             };
-            let Message::Text(text) = message? else {
+            let Message::Text(text) = message else {
                 continue;
             };
 

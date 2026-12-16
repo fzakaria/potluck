@@ -30,17 +30,6 @@
     in
     {
       packages.${system} = {
-        # the tunnel and the build hook of spike (a)
-        tunnel = import ./nix/tunnel.nix { inherit pkgs; };
-
-        # the worker, as a script that writes its OCI image to stdout
-        worker-image = import ./nix/worker-image.nix {
-          inherit pkgs;
-          inherit (self.packages.${system}) tunnel;
-          guestPkgs = pkgs;
-          architecture = "amd64";
-        };
-
         hello = uncached pkgs.hello;
         hello-tab = uncached guestPkgs.hello;
 
@@ -65,6 +54,13 @@
 
         tabc = tabc.packages.${system}.tabc;
 
+        # what runs on every machine
+        potluck = rust {
+          crate = "potluck";
+          description = "Pool a club's machines into one Nix remote builder";
+        };
+        default = self.packages.${system}.potluck;
+
         # the coordinator of every potluck
         potluck-server = rust {
           crate = "potluck-server";
@@ -86,6 +82,13 @@
         iroh-relay = import ./nix/iroh-relay.nix { inherit pkgs; };
       };
 
+      nixosModules = {
+        # a machine that builds with the pool, and for it if told to lend
+        default = import ./nix/module.nix self;
+        # the coordinator
+        server = import ./nix/server-module.nix self;
+      };
+
       apps.${system} = {
         # `nix run .#deploy -- <ssh host> <url>`
         deploy = {
@@ -104,13 +107,18 @@
       };
 
       checks.${system} = {
-        inherit (self.packages.${system}) tunnel site;
+        inherit (self.packages.${system}) potluck potluck-server site;
 
-        # milestone 0: two machines behind two NATs, and a build between
-        # them through the root-owned nix-daemon
-        tunnel-vm = import ./nix/tests/tunnel.nix {
-          inherit pkgs;
-          inherit (self.packages.${system}) tunnel worker-image iroh-relay;
+        # a build from one home to another, and who may have it
+        pool-vm = import ./nix/tests/pool.nix {
+          inherit pkgs self;
+          inherit (self.packages.${system}) iroh-relay;
+        };
+
+        # who goes first when machines are short, and what a build costs
+        credit-vm = import ./nix/tests/credit.nix {
+          inherit pkgs self;
+          inherit (self.packages.${system}) iroh-relay;
         };
       };
 

@@ -1,0 +1,185 @@
+//! The connection to the coordinator, which is made again whenever it
+//! breaks.
+
+use std::{collections::HashMap, time::Duration};
+
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, Stream, StreamExt};
+use potluck_protocol::{
+    Answer, Question, SOCKET_PATH, SecretKey, ToCoordinator, ToMachine, challenge_text,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time,
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+/// The coordinator pings every twenty seconds. After this long without
+/// one the connection is dead.
+const SILENCE: Duration = Duration::from_secs(60);
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long to wait before connecting again: doubled each time, up to
+/// the longest.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LONGEST_RETRY: Duration = Duration::from_secs(30);
+
+/// What the coordinator says unasked.
+#[derive(Debug)]
+pub enum Event {
+    /// Connected, for the first time or again.
+    Connected,
+    /// Anything but an answer.
+    Said(ToMachine),
+}
+
+struct Asked {
+    question: Question,
+    answer: oneshot::Sender<Answer>,
+}
+
+#[derive(Clone)]
+pub struct Coordinator {
+    asks: mpsc::Sender<Asked>,
+    says: mpsc::UnboundedSender<ToCoordinator>,
+}
+
+#[derive(Clone)]
+pub struct Account {
+    pub server: String,
+    pub key: SecretKey,
+    pub name: String,
+}
+
+impl Coordinator {
+    /// Connect, and stay connected for as long as this value lives.
+    pub fn connect(account: Account, events: mpsc::UnboundedSender<Event>) -> Self {
+        let (asks, mut asked) = mpsc::channel(64);
+        let (says, mut said) = mpsc::unbounded_channel();
+
+        tokio::spawn(async move {
+            let mut retry = FIRST_RETRY;
+            loop {
+                let started = time::Instant::now();
+                match session(&account, &events, &mut asked, &mut said).await {
+                    Ok(Ended::NobodyAsks) => return,
+                    Err(error) => eprintln!("lost {}: {error:#}", account.server),
+                }
+
+                if started.elapsed() > LONGEST_RETRY {
+                    retry = FIRST_RETRY;
+                }
+                time::sleep(retry).await;
+                retry = (retry * 2).min(LONGEST_RETRY);
+            }
+        });
+
+        Self { asks, says }
+    }
+
+    pub async fn ask(&self, question: Question) -> Result<Answer> {
+        let (sender, answer) = oneshot::channel();
+        let asked = Asked {
+            question,
+            answer: sender,
+        };
+        let exchange = async {
+            self.asks.send(asked).await.ok()?;
+            answer.await.ok()
+        };
+
+        time::timeout(ANSWER_TIMEOUT, exchange)
+            .await
+            .ok()
+            .flatten()
+            .context("the coordinator does not answer")
+    }
+
+    /// Say something that has no answer. While the connection is down,
+    /// the message waits.
+    pub fn say(&self, message: ToCoordinator) {
+        let _ = self.says.send(message);
+    }
+}
+
+enum Ended {
+    NobodyAsks,
+}
+
+async fn session(
+    account: &Account,
+    events: &mpsc::UnboundedSender<Event>,
+    asked: &mut mpsc::Receiver<Asked>,
+    said: &mut mpsc::UnboundedReceiver<ToCoordinator>,
+) -> Result<Ended> {
+    let url = format!("{}{SOCKET_PATH}", account.server.replacen("http", "ws", 1));
+    let (mut socket, _) = time::timeout(CONNECT_TIMEOUT, connect_async(&url))
+        .await
+        .context("timed out")??;
+
+    // Prove the key.
+    let ToMachine::Challenge { nonce } = receive(&mut socket).await? else {
+        bail!("expected a challenge");
+    };
+    let hello = ToCoordinator::Hello {
+        key: account.key.public(),
+        signature: account.key.sign(&challenge_text(&nonce)),
+        name: account.name.clone(),
+    };
+    socket.send(text(&hello)?).await?;
+    let ToMachine::Welcome { .. } = receive(&mut socket).await? else {
+        bail!("expected a welcome");
+    };
+    let _ = events.send(Event::Connected);
+
+    let mut waiting: HashMap<u64, oneshot::Sender<Answer>> = HashMap::new();
+    let mut next = 0;
+    loop {
+        tokio::select! {
+            message = receive(&mut socket) => match message? {
+                ToMachine::Answer { id, answer } => {
+                    if let Some(sender) = waiting.remove(&id) {
+                        let _ = sender.send(answer);
+                    }
+                }
+                other => { let _ = events.send(Event::Said(other)); }
+            },
+            question = asked.recv() => {
+                let Some(Asked { question, answer }) = question else {
+                    return Ok(Ended::NobodyAsks);
+                };
+                next += 1;
+                waiting.insert(next, answer);
+                socket.send(text(&ToCoordinator::Ask { id: next, question })?).await?;
+            }
+            Some(message) = said.recv() => socket.send(text(&message)?).await?,
+        }
+    }
+}
+
+type SocketResult = Result<Message, tokio_tungstenite::tungstenite::Error>;
+
+/// The next message that is not a ping. Reading is what answers pings.
+async fn receive(socket: &mut (impl Stream<Item = SocketResult> + Unpin)) -> Result<ToMachine> {
+    loop {
+        let message = time::timeout(SILENCE, socket.next())
+            .await
+            .context("silent for too long")?
+            .context("the connection was closed")??;
+        if let Message::Text(text) = message {
+            return Ok(serde_json::from_str(&text)?);
+        }
+    }
+}
+
+fn text(message: &ToCoordinator) -> Result<Message> {
+    Ok(Message::Text(serde_json::to_string(message)?.into()))
+}
+
+/// Connect, ask one thing, and leave.
+pub async fn ask_once(account: Account, question: Question) -> Result<Answer> {
+    let (events, _ignored) = mpsc::unbounded_channel();
+    Coordinator::connect(account, events).ask(question).await
+}

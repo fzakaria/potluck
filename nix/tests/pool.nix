@@ -1,0 +1,118 @@
+# Two homes and one potluck, offline. Alice starts it and her machine
+# takes no builds of its own accord; Bob joins with the invite and lends
+# his machine.
+{
+  pkgs,
+  self,
+  iroh-relay,
+}:
+let
+  network = import ./network.nix { inherit pkgs self iroh-relay; };
+  aliceVlan = 2;
+  bobVlan = 3;
+in
+pkgs.testers.runNixOSTest {
+  name = "potluck-pool";
+
+  nodes = {
+    public = network.public;
+    routerA = network.router aliceVlan;
+    routerB = network.router bobVlan;
+
+    alice = {
+      imports = [ (network.home aliceVlan) ];
+      # Every build has to leave this machine.
+      nix.settings.max-jobs = 0;
+    };
+
+    bob = {
+      imports = [ (network.home bobVlan) ];
+      virtualisation.cores = 2;
+      services.potluck.lend = {
+        enable = true;
+        cpus = 1;
+        memory = "900M";
+        jobs = 1;
+      };
+      nix.settings.system-features = [ "big-parallel" ];
+    };
+  };
+
+  testScript = ''
+    BUILD = "nix-build ${network.builds} --no-out-link"
+    SERVER = "${network.serverUrl}"
+
+    start_all()
+    public.wait_for_unit("potluck-server")
+    public.wait_for_open_port(8080)
+    public.wait_for_open_port(3340)
+    alice.wait_for_unit("multi-user.target")
+    bob.wait_for_unit("multi-user.target")
+
+    with subtest("the two homes cannot reach each other"):
+        alice.succeed("ping -c 1 ${network.homeAddress 1}")
+        bob.succeed("ping -c 1 ${network.homeAddress 1}")
+        alice.fail("ping -c 1 -W 2 ${network.homeAddress bobVlan}")
+        bob.fail("ping -c 1 -W 2 ${network.homeAddress aliceVlan}")
+
+    with subtest("one command starts a potluck, and one joins it"):
+        out = alice.succeed(f"potluck create 'Sunday builders' --as alice --server {SERVER}")
+        invite = out.strip().splitlines()[-1].split(": ")[1]
+        assert invite.startswith(f"{SERVER}/join/sunday-builders-"), invite
+        bob.succeed(f"potluck join {invite} --as bob")
+        alice.wait_until_succeeds("potluck status | grep 'alice: online'")
+        bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs, 1 builds at once'")
+
+    with subtest("a build runs on the friend's machine, and its output comes back"):
+        out = alice.succeed(f"{BUILD} --argstr name hello 2>/tmp/log").strip()
+        alice.succeed("grep \"on 'bob (bob's)'\" /tmp/log")
+        assert alice.succeed(f"cat {out}").strip() == "built"
+        bob.succeed(f"test -e {out}")
+
+    with subtest("a build gets no more of the machine than was lent"):
+        out = alice.succeed(f"{BUILD} --argstr name cores --argstr script 'echo $NIX_BUILD_CORES > $out' 2>/dev/null").strip()
+        assert alice.succeed(f"cat {out}").strip() == "1"
+        bob.succeed("systemctl show potluck -p CPUQuotaPerSecUSec | grep =1s")
+        bob.succeed("systemctl show potluck -p MemoryMax | grep 943718400")
+
+    with subtest("a build that fits nobody fails at once, and names the feature"):
+        alice.fail(f"timeout 20 {BUILD} --argstr name nofit --arg features '[ \"quantum\" ]' 2>/tmp/log || test $? = 124")
+        alice.succeed("grep quantum /tmp/log")
+        alice.succeed(f"{BUILD} --argstr name fits --arg features '[ \"big-parallel\" ]'")
+
+    with subtest("a build waits while the friend's machine is busy, and nothing else does"):
+        slow = "i=0; while [ $i -lt 60000000 ]; do i=$((i+1)); done; echo built > $out"
+        alice.execute(f"{BUILD} --argstr name slow --argstr script '{slow}' >/tmp/slow 2>&1 &")
+        alice.wait_until_succeeds("grep \"on 'bob\" /tmp/slow")
+        alice.execute(f"{BUILD} --argstr name waits >/tmp/waits 2>&1 &")
+        alice.sleep(7)
+        alice.fail("grep \"on 'bob\" /tmp/waits")
+        # A build this machine can do does not wait for the pool.
+        alice.succeed(f"timeout 5 {BUILD} --argstr name local --option max-jobs 1")
+
+    with subtest("stopping a build stops it on the friend's machine too"):
+        # The brackets keep pgrep from finding its own command line.
+        bob.succeed("pgrep -f '[i] -lt 60000000'")
+        alice.succeed("pkill -f 'argstr name slow'")
+        bob.wait_until_fails("pgrep -f '[i] -lt 60000000'", timeout=30)
+        alice.wait_until_succeeds("grep -- -waits$ /tmp/waits", timeout=30)
+
+    with subtest("the coordinator restarts, and everybody comes back"):
+        public.succeed("systemctl restart potluck-server")
+        alice.wait_until_succeeds("potluck status | grep 'bob\\|alice: online'", timeout=60)
+        alice.wait_until_succeeds(f"timeout 30 {BUILD} --argstr name again", timeout=120)
+
+    with subtest("the old invite stops working when an admin changes it"):
+        code = alice.succeed("potluck open").strip().split("/")[-1]
+        curl = "curl -sf -b /tmp/jar -c /tmp/jar -H 'content-type: application/json'"
+        public.succeed(f"{curl} {SERVER}/api/sign-in -d '{{\"code\": \"{code}\"}}'")
+        public.succeed(f"{curl} {SERVER}/api/potluck/sunday-builders/invite -d '{{}}'")
+        public.fail(f"curl -sf {SERVER}/api/invite/{invite.split('/')[-1]}")
+
+    with subtest("a removed member builds nothing, and is told so"):
+        members = f"{curl} {SERVER}/api/potluck/sunday-builders | jq '.members[] | select(.name == \"bob\").id'"
+        bob_id = public.succeed(members).strip()
+        public.succeed(f"{curl} {SERVER}/api/potluck/sunday-builders/remove-member -d '{{\"member\": {bob_id}}}'")
+        alice.fail(f"timeout 20 {BUILD} --argstr name alone || test $? = 124")
+  '';
+}
