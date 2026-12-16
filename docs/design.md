@@ -70,8 +70,9 @@ credit belongs to the member. Each machine and each browser has its own
 key, and no key is ever copied.
 
 - **The invite** makes a new member. One link serves the whole potluck.
-- **A link code** adds a key to an existing member. `potluck link` prints
-  one on a machine that is already in, and so does a member's page. It
+- **A link code** adds a key to an existing member. `potluck open` prints
+  one on a machine that is already in, and so does a member's page.
+  `potluck join` takes it like an invite. It
   works once, for ten minutes. That is how a desktop, a laptop and a tab earn for one
   person.
 - **A lost key** is replaced by a link code from another of the member's
@@ -113,3 +114,33 @@ Apart from the live page of each potluck, a page for each member:
 
 Hours brought and eaten in the last seven days, and the credit that is
 left, on the potluck's page.
+
+## Why it is built this way
+
+Measured in December 2026 between a laptop and a server in another
+network, each behind its own NAT, building a `hello` that no cache has.
+
+**A build hook, and not a line in `/etc/nix/machines`.** Nix connects to
+a builder from that list before it goes on with anything else. While one
+build waited 20 s for a busy pool, another that the laptop could have
+done at once waited too:
+
+| mechanism                      | the local build starts | the pool's build starts |
+| ------------------------------ | ---------------------- | ----------------------- |
+| a machines entry that waits    | after 25 s             | after 25 s              |
+| `build-hook`, which can say no | after 2 s              | after 26 s              |
+
+The price is that Nix documents the setting but not the few strings that
+go over it, so each Nix release has to be tested. A waiting build is
+asked about every 5 s, and a machine can be idle for that long.
+
+**Workers fetch inputs from the caches.** The hook turns
+`builders-use-substitutes` on. With an empty store on the worker, the
+build took 25 s and the laptop sent less than 1 MB. With the laptop
+sending the inputs it took 116 s and 405 MB.
+
+**Machines meet on the relay first.** A dial straight to the server's
+public address never left the relay, because the server's NAT refuses a
+flow that the outside starts. When the dialer knows only the relay, the
+server sends first, and six dials of six became direct. The coordinator
+therefore hands out a machine's key and its relay, and no addresses.
