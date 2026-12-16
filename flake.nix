@@ -98,7 +98,13 @@
           pkgs.clippy
           pkgs.rustc
           pkgs.rustfmt
+          # the tab's module
+          pkgs.lld
+          pkgs.wasm-bindgen-cli_0_2_126
         ];
+        # ring has C code, and the wrapped clang adds flags for the host.
+        CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+        AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
       };
     };
 }

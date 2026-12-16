@@ -1,0 +1,13 @@
+[package]
+name = "potluck-protocol"
+description = "What the coordinator, the machines and the workers say to each other"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iroh-base.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
