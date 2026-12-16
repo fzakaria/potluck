@@ -70,6 +70,7 @@ everything out.
 | `potluck open`          | Print a link that makes a browser or another machine yours    |
 | `potluck invite`        | Print the invites of your potlucks                            |
 | `potluck status`        | Show your machines, your potlucks and your credit             |
+| `potluck test`          | Have another machine build something tiny, to see it works    |
 | `potluck create <name>` | Start a potluck from the terminal                             |
 
 `create` also wants `--server https://potluck.exe.xyz`.

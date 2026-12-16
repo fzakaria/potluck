@@ -26,6 +26,9 @@ needs and stops it again:
 $ potluck build nixpkgs#hello
 ```
 
+`potluck test` has another machine build something tiny, and says which
+one did.
+
 ### Plain nix build, with no configuration
 
 Keep the daemon running in one terminal. It holds the connections open,

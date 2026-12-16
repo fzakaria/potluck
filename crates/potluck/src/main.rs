@@ -13,9 +13,9 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::{net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, ExitStatus},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -87,6 +87,11 @@ enum Action {
         /// What `nix build` takes.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
+    },
+    /// Have the pool build something tiny, to see that it works.
+    Test {
+        #[arg(long, env = "POTLUCK_RELAY")]
+        relay: Option<RelayUrl>,
     },
     /// Take builds from the pool until stopped. Asks sudo for root.
     Worker {
@@ -242,7 +247,11 @@ fn main() -> Result<()> {
             prefer,
             relay,
             arguments,
-        } => here.build(prefer, relay, &arguments),
+        } => {
+            let status = here.build(prefer, relay, &arguments)?;
+            process::exit(status.code().unwrap_or(1));
+        }
+        Action::Test { relay } => here.test(relay),
         Action::Worker { lend, relay } => {
             if !is_root() {
                 return Err(ask_for_root());
@@ -386,7 +395,7 @@ impl Here {
         prefer: hook::Prefer,
         relay: Option<RelayUrl>,
         arguments: &[String],
-    ) -> Result<()> {
+    ) -> Result<ExitStatus> {
         let mut socket = self.socket.clone();
         if UnixStream::connect(&socket).is_err() {
             socket = env::temp_dir().join(format!("potluck-{}.socket", process::id()));
@@ -421,9 +430,49 @@ impl Here {
         if socket != self.socket {
             let _ = std::fs::remove_file(&socket);
         }
-        process::exit(status.code().unwrap_or(1));
+        Ok(status)
+    }
+
+    /// Build something that no store and no cache has, anywhere but here.
+    fn test(&self, relay: Option<RelayUrl>) -> Result<()> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        let derivation = TEST_DERIVATION.replace("@unique@", &now.as_nanos().to_string());
+        let arguments = [
+            "--max-jobs",
+            "0",
+            "--no-link",
+            // The log that names the machine.
+            "--log-format",
+            "raw-with-logs",
+            "--impure",
+            "--expr",
+            &derivation,
+        ]
+        .map(String::from);
+
+        let started = Instant::now();
+        let status = self.build(hook::Prefer::Pool, relay, &arguments)?;
+        ensure!(
+            status.success(),
+            "the pool did not build it. If Nix says that local builds are disabled, \
+             no other machine in your potlucks is online and builds for this system"
+        );
+        println!(
+            "The pool works. That took {:.1} s.",
+            started.elapsed().as_secs_f64()
+        );
+        Ok(())
     }
 }
+
+/// What `potluck test` builds. It needs nothing but the sandbox's shell.
+const TEST_DERIVATION: &str = r#"derivation {
+  name = "potluck-test-@unique@";
+  system = builtins.currentSystem;
+  builder = "/bin/sh";
+  args = [ "-c" "echo hello from the pool; echo ok > $out" ];
+  allowSubstitutes = false;
+}"#;
 
 fn wait_for(socket: &Path) -> Result<()> {
     let started = Instant::now();

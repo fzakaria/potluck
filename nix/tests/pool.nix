@@ -87,6 +87,14 @@ pkgs.testers.runNixOSTest {
         alice.succeed("nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name plain")
         bob.succeed("ls /nix/store | grep -- -plain$")
 
+    with subtest("potluck test names the machine that built, or says that there is none"):
+        alice.succeed("potluck test >/tmp/test 2>&1")
+        alice.succeed("grep \"on 'bob (bob's)'\" /tmp/test && grep 'The pool works' /tmp/test")
+        # Every time is a new build.
+        alice.succeed("potluck test 2>&1 | grep \"on 'bob (bob's)'\"")
+        bob.fail("potluck test >/tmp/test 2>&1")
+        bob.succeed("grep 'no other machine' /tmp/test")
+
     with subtest("somebody outside trusted-users builds with the pool too"):
         alice.fail("nix config show trusted-users --extra-experimental-features nix-command | grep -w ann")
         alice.succeed("su - ann -c 'nix --extra-experimental-features nix-command build --no-link -f ${network.builds} --argstr name untrusted'")
