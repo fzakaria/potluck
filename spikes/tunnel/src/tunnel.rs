@@ -177,8 +177,13 @@ pub async fn dial(network: &Network, ticket_file: &Path) -> Result<()> {
     let endpoint = endpoint(network).await?;
     let online = started.elapsed();
 
+    // The worker has to send the first packet of a direct path, for its
+    // NAT to let ours in. A dialer that knows the worker's addresses
+    // would send first, so the dialer is told the relay alone. The two
+    // sides then exchange addresses over the relay, and the worker's
+    // probes leave before ours arrive.
     let mut address = ticket.endpoint_addr().clone();
-    if network.paths == Paths::Relay {
+    if network.paths != Paths::Eager {
         address.addrs.retain(|address| address.is_relay());
     }
 

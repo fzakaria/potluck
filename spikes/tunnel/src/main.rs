@@ -78,8 +78,13 @@ pub struct Network {
 /// Which paths a connection may take.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Paths {
-    /// Direct if the two sides can punch through, relayed if not.
+    /// Meet on the relay, then move to a direct path if the two sides
+    /// can punch one. If not, stay relayed.
     Any,
+    /// The same, but also send to the ticket's addresses at once. Some
+    /// NATs refuse a flow for good when the first packet of the flow
+    /// comes from outside, so this can cost the direct path.
+    Eager,
     /// Through the relay only, as a browser's connection has to be.
     Relay,
 }
