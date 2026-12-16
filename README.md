@@ -31,33 +31,16 @@ put any path into your Nix store.
 
 These steps are for NixOS. [What about non-NixOS?](docs/non-nixos.md)
 
-1. Add potluck to your flake and switch:
+1. Add the flake input `github:fzakaria/potluck`, put
+   `potluck.nixosModules.default` in your modules, and switch to:
 
    ```nix
-   {
-     inputs.potluck.url = "github:fzakaria/potluck";
+   services.potluck.enable = true;
 
-     outputs = { nixpkgs, potluck, ... }: {
-       nixosConfigurations.my-machine = nixpkgs.lib.nixosSystem {
-         modules = [
-           ./configuration.nix
-           potluck.nixosModules.default
-           {
-             services.potluck = {
-               enable = true;
-
-               # Leave this out to send builds and take none.
-               lend = {
-                 enable = true;
-                 cpus = 4;
-                 memory = "8G";
-               };
-             };
-           }
-         ];
-       };
-     };
-   }
+   # To take builds as well as send them.
+   services.potluck.lend.enable = true;
+   services.potluck.lend.cpus = 4;
+   services.potluck.lend.memory = "8G";
    ```
 
 2. Start a potluck at <https://potluck.exe.xyz>, or open the invite
@@ -79,13 +62,6 @@ These steps are for NixOS. [What about non-NixOS?](docs/non-nixos.md)
 What your machine has no room for goes to the pool. `--max-jobs 0` sends
 everything out.
 
-There is nothing else to set. Nobody has to be in `trusted-users`, and
-the machine that builds fetches what it can from its own caches, as if
-`builders-use-substitutes` were on.
-
-What you lend is a limit for all builds together, held by systemd. The
-builds run through the machine's own Nix, in its own store.
-
 ### Commands
 
 | command                 | what it does                                                  |
@@ -101,10 +77,10 @@ builds run through the machine's own Nix, in its own store.
 `join` and `create` need `sudo` on NixOS, because the key belongs to the
 service. The others work for anybody in `wheel`.
 
-`join` takes two kinds of link. An invite (`/join/...`) makes you a new
-member. A code (`/code/...`) adds a machine or a browser to the member
-you already are, so that all of them share one credit. A phone signs in
-by scanning the QR code next to the link.
+To join a potluck, use the invite a member sent you (`/join/...`). To add
+another machine or your phone to yourself, make a code on
+[your page](https://potluck.exe.xyz/me) (`/code/...`). Everything you add
+shares your credit. A phone can scan the code.
 
 ### Your own coordinator
 
