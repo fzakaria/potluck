@@ -48,6 +48,7 @@
           <label class="newcomer"
             >Your name <input name="member" required maxlength="40" autocomplete="nickname"
           /></label>
+          <div id="listing"></div>
           <button class="button">Start it</button>
         </form>
         <form class="panel" id="join">
@@ -58,6 +59,12 @@
           /></label>
           <button class="button">See who is there</button>
         </form>
+      </section>
+
+      <section class="panel" id="largest" hidden>
+        <h2>Largest potlucks</h2>
+        <p class="small">The ones that chose to be shown, by the cores they have online.</p>
+        <ol class="largest" id="listed"></ol>
       </section>
 
       <section class="three">

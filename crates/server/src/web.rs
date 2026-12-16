@@ -15,15 +15,15 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{Stream, StreamExt};
-use potluck_protocol::{EndpointId, Offer};
+use potluck_protocol::{EndpointId, Listing, Offer};
 use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::WatchStream;
 
 use crate::{
     App, now,
-    pool::{Joiner, Pool},
-    store::{MemberId, Membership, Potluck, Role},
+    pool::{Joiner, Listed, Pool},
+    store::{Made, MemberId, Membership, Potluck, Role},
 };
 
 const COOKIE: &str = "potluck";
@@ -37,9 +37,13 @@ const BOARD_DAYS: i64 = 7;
 /// How many builds a page shows, the ones under way included.
 const JOBS_SHOWN: u32 = 60;
 
+/// How many potlucks the public list shows.
+const LISTED_SHOWN: usize = 10;
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/me", get(me))
+        .route("/listed", get(listed))
         .route("/create", post(create))
         .route("/join", post(join))
         .route("/invite/{invite}", get(invite))
@@ -47,6 +51,7 @@ pub fn routes() -> Router<App> {
         .route("/sign-in", post(sign_in))
         .route("/potluck/{slug}", get(potluck))
         .route("/potluck/{slug}/invite", post(rotate))
+        .route("/potluck/{slug}/listing", post(listing))
         .route("/potluck/{slug}/admin", post(admin))
         .route("/potluck/{slug}/remove-member", post(remove_member))
         .route("/potluck/{slug}/remove-machine", post(bar_machine))
@@ -128,6 +133,8 @@ struct Went {
 struct Create {
     potluck: String,
     member: Option<String>,
+    #[serde(default)]
+    listing: Listing,
 }
 
 async fn create(
@@ -137,7 +144,7 @@ async fn create(
 ) -> Reply<Response> {
     let mut pool = app.pool();
     let who = joiner(&visitor, &body.member)?;
-    let (member, potluck) = pool.create(&body.potluck, who, now())?;
+    let (member, potluck) = pool.create(&body.potluck, who, body.listing, now())?;
     signed_in(&app, &pool, member, Went { slug: potluck.slug })
 }
 
@@ -274,6 +281,8 @@ struct MachineView {
     offer: Option<Offer>,
     /// The builds under way there.
     building: Vec<String>,
+    /// On a potluck's page: what the machine has built for that potluck.
+    made: Option<Made>,
 }
 
 async fn me(State(app): State<App>, visitor: Visitor) -> Reply<Json<Me>> {
@@ -332,6 +341,7 @@ fn machines(pool: &Pool, owner: MemberId, visitor: MemberId) -> anyhow::Result<V
             heard_ago: online.map(|online| crate::now() - online.heard),
             offer: online.and_then(|online| online.offer.clone()),
             building,
+            made: None,
         });
     }
     Ok(views)
@@ -386,6 +396,7 @@ fn own_machine(pool: &Pool, visitor: &Visitor, key: EndpointId) -> Reply<()> {
 
 #[derive(Serialize)]
 struct PotluckView {
+    listing: Listing,
     name: String,
     slug: String,
     invite: String,
@@ -454,12 +465,13 @@ async fn potluck(
     let mut all_machines = Vec::new();
     for one in pool.store.memberships(potluck.id, now)? {
         let tally = pool.store.tally(potluck.id, one.member, BOARD_DAYS, now)?;
-        for view in machines(&pool, one.member, member)? {
+        for mut view in machines(&pool, one.member, member)? {
             // A machine is at the table while it takes builds.
             let key: EndpointId = view.key.parse().context("a key")?;
             let machine = pool.store.machine(key)?.context("a machine")?;
             let here = pool.store.potlucks_of_machine(&machine)?;
             if view.offer.is_some() && here.contains(&potluck.id) {
+                view.made = Some(pool.store.made(key, potluck.id)?);
                 all_machines.push(view);
             }
         }
@@ -513,6 +525,7 @@ async fn potluck(
     queue.sort_by(|a, b| b.credit.total_cmp(&a.credit));
 
     Ok(Json(PotluckView {
+        listing: potluck.listing,
         you: membership.name,
         admin: membership.role == Role::Admin,
         name: potluck.name,
@@ -566,6 +579,30 @@ async fn rotate(
     let mut pool = app.pool();
     let potluck = as_admin(&pool, &slug, &visitor)?;
     pool.rotate(&potluck)?;
+    Ok(Json(()))
+}
+
+/// For anybody, signed in or not.
+async fn listed(State(app): State<App>) -> Reply<Json<Vec<Listed>>> {
+    let mut listed = app.pool().listed(now())?;
+    listed.truncate(LISTED_SHOWN);
+    Ok(Json(listed))
+}
+
+#[derive(Deserialize)]
+struct SetListing {
+    listing: Listing,
+}
+
+async fn listing(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<SetListing>,
+) -> Reply<Json<()>> {
+    let pool = app.pool();
+    let potluck = as_admin(&pool, &slug, &visitor)?;
+    pool.set_listing(potluck.id, body.listing)?;
     Ok(Json(()))
 }
 

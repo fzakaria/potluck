@@ -6,10 +6,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, Result, bail, ensure};
 use potluck_protocol::{
-    Answer, Build, EndpointId, Invite, JobId, MachineStatus, Offer, Placement, PotluckStatus,
-    Question, Status, ToMachine, Visit,
+    Answer, Build, EndpointId, Invite, JobId, Listing, MachineStatus, Offer, Placement,
+    PotluckStatus, Question, Status, ToMachine, Visit,
 };
 use rand::Rng;
+use serde::Serialize;
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 use crate::{
@@ -62,6 +63,22 @@ pub struct Online {
     /// Present while the machine takes builds.
     pub offer: Option<Offer>,
 }
+
+/// All that a stranger gets to know about a potluck. Whatever is added
+/// here is public, and the pages have to say so.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Listed {
+    pub name: String,
+    pub members: usize,
+    /// The cores of each machine online, the largest first.
+    pub machines: Vec<f64>,
+    pub systems: BTreeSet<String>,
+    /// CPU-seconds built for each other in the last seven days.
+    pub built: f64,
+}
+
+/// How far back `Listed::built` goes.
+const LISTED_DAYS: i64 = 7;
 
 /// A job that holds a slot.
 pub struct Running {
@@ -377,7 +394,8 @@ impl Pool {
             Question::Create {
                 potluck,
                 member: as_name,
-            } => self.create(potluck, joiner(member, as_name)?, now)?,
+                listing,
+            } => self.create(potluck, joiner(member, as_name)?, *listing, now)?,
             Question::Join {
                 invite,
                 member: as_name,
@@ -473,9 +491,66 @@ impl Pool {
         })
     }
 
+    /// The potlucks that strangers may see and that have a machine online,
+    /// the one with the most cores first.
+    pub fn listed(&self, now: Time) -> Result<Vec<Listed>> {
+        let mut result = Vec::new();
+        for potluck in self.store.listed_potlucks()? {
+            let members = self.store.memberships(potluck.id, now)?;
+            let mut built = 0.0;
+            let mut machines = Vec::new();
+            let mut systems = BTreeSet::new();
+            for one in &members {
+                let tally = self.store.tally(potluck.id, one.member, LISTED_DAYS, now)?;
+                built += tally.brought;
+
+                for machine in self.store.machines(one.member)? {
+                    let online = self.online.get(&machine.key);
+                    let Some(offer) = online.and_then(|online| online.offer.as_ref()) else {
+                        continue;
+                    };
+                    let here = self.store.potlucks_of_machine(&machine)?;
+                    if machine.paused || !here.contains(&potluck.id) {
+                        continue;
+                    }
+                    machines.push(offer.cpus);
+                    systems.extend(offer.systems.iter().cloned());
+                }
+            }
+            if machines.is_empty() {
+                continue;
+            }
+
+            machines.sort_by(|a, b| b.total_cmp(a));
+            result.push(Listed {
+                name: potluck.name,
+                members: members.len(),
+                machines,
+                systems,
+                built,
+            });
+        }
+
+        let cores = |listed: &Listed| listed.machines.iter().sum::<f64>();
+        result.sort_by(|a, b| cores(b).total_cmp(&cores(a)));
+        Ok(result)
+    }
+
+    pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {
+        self.store.set_listing(potluck, listing)?;
+        self.change();
+        Ok(())
+    }
+
     // Potlucks and who is in them.
 
-    pub fn create(&mut self, name: &str, who: Joiner, now: Time) -> Result<(MemberId, Potluck)> {
+    pub fn create(
+        &mut self,
+        name: &str,
+        who: Joiner,
+        listing: Listing,
+        now: Time,
+    ) -> Result<(MemberId, Potluck)> {
         let name = tidy(name)?;
         let slug = store::slug(&name)?;
         ensure!(
@@ -485,7 +560,9 @@ impl Pool {
 
         let member = self.member(who, now)?;
         let invite = invite(&slug);
-        let id = self.store.add_potluck(&slug, &name, &invite, now)?;
+        let id = self
+            .store
+            .add_potluck(&slug, &name, &invite, listing, now)?;
         self.store.add_membership(id, member, Role::Admin, now)?;
         self.change();
 
@@ -837,6 +914,7 @@ mod tests {
             let create = Question::Create {
                 potluck: "Club".into(),
                 member: Some("ada".into()),
+                listing: Listing::Hidden,
             };
             assert!(matches!(
                 pool.ask(key(ADA), "ada's desktop", create, 0),
@@ -1073,5 +1151,57 @@ mod tests {
         let online = &club.pool.online[&key(ADA)];
         assert_eq!(online.connection, worker);
         assert!(online.offer.is_some());
+    }
+
+    // A potluck is on the public list once an admin says so and while a
+    // machine of it is online, and then with its totals alone.
+    #[test]
+    fn the_public_list_has_totals() {
+        let mut club = Club::new();
+        assert!(club.pool.listed(0).unwrap().is_empty());
+
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        assert!(club.pool.listed(0).unwrap().is_empty(), "nobody agreed");
+
+        club.pool
+            .store
+            .set_listing(club.potluck.id, Listing::Listed)
+            .unwrap();
+        let listed = club.pool.listed(0).unwrap();
+        let expected = Listed {
+            name: "Club".into(),
+            members: 2,
+            machines: vec![4.0],
+            systems: BTreeSet::from([SYSTEM.to_string()]),
+            built: 0.0,
+        };
+        assert_eq!(listed, [expected]);
+
+        club.pool.pause_machine(key(ADA), true).unwrap();
+        assert!(club.pool.listed(0).unwrap().is_empty(), "nothing to show");
+    }
+
+    // A machine's count has the builds that worked, for this potluck
+    // alone, at what they cost.
+    #[test]
+    fn a_machine_counts_its_builds() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        for (name, outcome) in [("good", Outcome::Built), ("bad", Outcome::Failed)] {
+            let job = club.placed(BEN, name, 0).job;
+            club.pool.started(key(ADA), job, 1).unwrap();
+            club.pool.ended(key(ADA), job, 3.0, 2).unwrap();
+            let question = Question::Outcome { job, outcome };
+            club.pool.ask(key(BEN), "ben's laptop", question, 2);
+        }
+
+        let made = |potluck| club.pool.store.made(key(ADA), potluck).unwrap();
+        // The offer's speed is 2.
+        let expected = store::Made {
+            builds: 1,
+            cost: 6.0,
+        };
+        assert_eq!(made(club.potluck.id), expected);
+        assert_eq!(made(club.potluck.id + 1), store::Made::default());
     }
 }

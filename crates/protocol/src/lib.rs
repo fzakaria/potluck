@@ -93,6 +93,16 @@ pub enum ToMachine {
     },
 }
 
+/// Whether strangers see a potluck's name and its totals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Listing {
+    Listed,
+    /// What a program gets that does not know about the list.
+    #[default]
+    Hidden,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Question {
@@ -100,6 +110,8 @@ pub enum Question {
     Create {
         potluck: String,
         member: Option<String>,
+        #[serde(default)]
+        listing: Listing,
     },
     /// Join a potluck with its invite.
     Join {

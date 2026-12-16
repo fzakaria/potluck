@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use coordinator::Account;
 use daemon::Request;
-use potluck_protocol::{Answer, JobId, Question, RelayUrl, Status};
+use potluck_protocol::{Answer, JobId, Listing, Question, RelayUrl, Status};
 use state::{Kind, Pasted, SYSTEM_DIRECTORY, State, is_root, machine_name};
 use worker::Limits;
 
@@ -58,6 +58,9 @@ enum Action {
     Create {
         /// What to call it.
         potluck: String,
+        /// Keep its name and totals off the public list.
+        #[arg(long)]
+        hidden: bool,
         #[command(flatten)]
         join: Newcomer,
     },
@@ -203,16 +206,32 @@ fn main() -> Result<()> {
         socket: cli.socket,
     };
     match cli.command {
-        Action::Create { potluck, join } => {
+        Action::Create {
+            potluck,
+            hidden,
+            join,
+        } => {
+            let listing = if hidden {
+                Listing::Hidden
+            } else {
+                Listing::Listed
+            };
             let question = Question::Create {
                 potluck,
                 member: join.name.or_else(user_name),
+                listing,
             };
             let server = join
                 .server
                 .or_else(|| here.state().ok()?.server())
                 .context("say which coordinator, with --server or POTLUCK_SERVER")?;
             here.enter(&server, question)?;
+            if listing == Listing::Listed {
+                println!(
+                    "Its name and totals are on the public list at {server}. \
+                     An admin can change that on the potluck's page."
+                );
+            }
             here.print_invites()
         }
         Action::Join { link, join } => {
@@ -467,7 +486,8 @@ impl Here {
 
 /// What `potluck test` builds. It needs nothing but the sandbox's shell.
 const TEST_DERIVATION: &str = r#"derivation {
-  name = "potluck-test-@unique@";
+  name = "potluck-test";
+  unique = "@unique@";
   system = builtins.currentSystem;
   builder = "/bin/sh";
   args = [ "-c" "echo hello from the pool; echo ok > $out" ];

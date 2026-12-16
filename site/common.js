@@ -60,7 +60,7 @@ export function onSubmit(form, act) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     problem.textContent = "";
-    const button = form.querySelector("button");
+    const button = form.querySelector(".button");
     button.disabled = true;
     try {
       await act(Object.fromEntries(new FormData(form)));
@@ -71,6 +71,54 @@ export function onSubmit(form, act) {
     }
   });
 }
+
+/** How far below its button a note opens. */
+const NOTE_GAP = 6;
+
+/** Keeps a note off the window's edge. */
+const NOTE_MARGIN = 12;
+
+/**
+ * The box that puts a potluck on the public list, and a note that says
+ * what strangers then see. The note names all that the server gives out.
+ */
+export function listingBox(attributes) {
+  const note = html(
+    "div",
+    { popover: "auto", class: "note" },
+    html(
+      "p",
+      {},
+      "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and the CPU time built this week.",
+    ),
+    html("p", {}, "Nobody else sees people, machine names, builds or the invite."),
+    html("p", {}, "With only one or two of you, it does show when your machines are on."),
+  );
+  const open = html("button", { type: "button", class: "hint" }, "What is shown?");
+  open.popoverTargetElement = note;
+  note.addEventListener("toggle", () => {
+    const { left, bottom } = open.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const within = (wanted, room) => Math.max(NOTE_MARGIN, Math.min(wanted, room - NOTE_MARGIN));
+    note.style.left = `${within(left, clientWidth - note.offsetWidth)}px`;
+    note.style.top = `${within(bottom + NOTE_GAP, clientHeight - note.offsetHeight)}px`;
+  });
+
+  return html(
+    "div",
+    { class: "tick" },
+    html(
+      "label",
+      {},
+      html("input", { type: "checkbox", ...attributes }),
+      "Show in the public list",
+    ),
+    open,
+    note,
+  );
+}
+
+export const listing = (listed) => (listed ? "listed" : "hidden");
 
 /** Draw now, and again whenever the coordinator says something changed. */
 export function live(draw) {
@@ -226,6 +274,10 @@ const cores = (count) => `${Number(count.toFixed(1))} core${count === 1 ? "" : "
 
 const MIB_PER_GIB = 1024;
 export const gigabytes = (mib) => `${Math.round(mib / MIB_PER_GIB)} GB`;
+
+/** A pot with no name under it. */
+export const plainPot = (cpus, colour) =>
+  cpus <= TEACUP_CORES ? teacup(colour, false) : pot(cpus, colour, false);
 
 /**
  * A machine at the table: its pot, and what people ask about it. With

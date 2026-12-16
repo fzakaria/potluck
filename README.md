@@ -73,7 +73,8 @@ everything out.
 | `potluck test`          | Have another machine build something tiny, to see it works    |
 | `potluck create <name>` | Start a potluck from the terminal                             |
 
-`create` also wants `--server https://potluck.exe.xyz`.
+`create` also wants `--server https://potluck.exe.xyz`. The site lists
+new potlucks by name and size; `--hidden` keeps yours off.
 
 `join` and `create` need `sudo` on NixOS, because the key belongs to the
 service. The others work for anybody in `wheel`.

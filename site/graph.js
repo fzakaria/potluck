@@ -4,10 +4,21 @@ import { svg } from "./common.js";
 
 const NODE = { width: 168, height: 46, across: 44, down: 12, bar: 4 };
 
-/** The most letters of a name that fit in a box. */
-const TITLE_LIMIT = 22;
+/** How many builds that have no lines go side by side. */
+const LOOSE_ACROSS = 3;
 
-const shorten = (text) => (text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text);
+/** Between a box's edge and its words. */
+const PADDING = 12;
+
+/** Cut a text that is on the page until it fits in its box. */
+function fit(element) {
+  const whole = element.textContent;
+  let length = whole.length;
+  while (length > 1 && element.getComputedTextLength() > NODE.width - 2 * PADDING) {
+    length -= 1;
+    element.textContent = `${whole.slice(0, length)}…`;
+  }
+}
 
 // A node's column is the longest way to it from a node with no needs.
 // Derivations cannot need each other in a circle, so the walk ends.
@@ -31,25 +42,45 @@ function columns(nodes, byId) {
 /**
  * Draw `nodes` into the SVG element `into`. A node is
  * `{ id, title, under, state, colour, needs }`, and `needs` names only
- * nodes that are in the list.
+ * nodes that are in the list. A press on a node calls `open` with its id.
  */
-export function drawGraph(into, nodes) {
+export function drawGraph(into, nodes, open) {
   if (nodes.length === 0) {
     into.replaceChildren();
     return;
   }
 
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const laidOut = columns(nodes, byId);
-  const rows = Math.max(1, ...laidOut.map((column) => column.length));
+  // What has no line to anything goes below the rest, side by side.
+  const needed = new Set(nodes.flatMap((node) => node.needs));
+  const isLoose = (node) => node.needs.length === 0 && !needed.has(node.id);
+  const loose = nodes.filter(isLoose);
+  const laidOut = columns(
+    nodes.filter((node) => !isLoose(node)),
+    byId,
+  );
+
+  const rows = Math.max(0, ...laidOut.map((column) => column.length));
   const step = { x: NODE.width + NODE.across, y: NODE.height + NODE.down };
-  const size = { x: laidOut.length * step.x - NODE.across + 2, y: rows * step.y - NODE.down + 2 };
+  const across = Math.max(laidOut.length, Math.min(loose.length, LOOSE_ACROSS));
+  const looseRows = Math.ceil(loose.length / across);
+  const linkedHeight = rows * step.y;
+  const size = {
+    x: across * step.x - NODE.across + 2,
+    y: (rows + looseRows) * step.y - NODE.down + 2,
+  };
 
   const at = new Map();
   laidOut.forEach((column, x) => {
-    const top = (size.y - (column.length * step.y - NODE.down)) / 2;
+    const top = 1 + (linkedHeight - column.length * step.y) / 2;
     column.forEach((node, y) => at.set(node.id, { x: 1 + x * step.x, y: top + y * step.y }));
   });
+  loose.forEach((node, index) =>
+    at.set(node.id, {
+      x: 1 + (index % across) * step.x,
+      y: 1 + linkedHeight + Math.floor(index / across) * step.y,
+    }),
+  );
 
   const edges = nodes.flatMap((node) =>
     node.needs.map((need) => {
@@ -69,11 +100,23 @@ export function drawGraph(into, nodes) {
     const { x, y } = at.get(node.id);
     return svg(
       "g",
-      { transform: `translate(${x} ${y})`, class: `node ${node.state}` },
+      {
+        transform: `translate(${x} ${y})`,
+        class: `node ${node.state}`,
+        role: "button",
+        tabindex: 0,
+        click: () => open(node.id),
+        keydown: (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            open(node.id);
+          }
+        },
+      },
       svg("title", {}, `${node.title}: ${node.under}`),
       svg("rect", { width: NODE.width, height: NODE.height, rx: 9 }),
-      svg("text", { x: 12, y: 19, class: "title" }, shorten(node.title)),
-      svg("text", { x: 12, y: 35, class: "under" }, node.under),
+      svg("text", { x: PADDING, y: 19, class: "title" }, node.title),
+      svg("text", { x: PADDING, y: 35, class: "under" }, node.under),
       node.state === "building" &&
         svg("rect", {
           x: 10,
@@ -92,4 +135,5 @@ export function drawGraph(into, nodes) {
   // scrolls.
   into.style.width = `${size.x}px`;
   into.replaceChildren(...edges, ...boxes);
+  into.querySelectorAll(".node text").forEach(fit);
 }

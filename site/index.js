@@ -1,15 +1,26 @@
-import { $, api, enamel, html, onSubmit, seat } from "./common.js";
+import {
+  $,
+  api,
+  cpuTime,
+  enamel,
+  html,
+  listing,
+  listingBox,
+  onSubmit,
+  plainPot,
+  seat,
+} from "./common.js";
 
 // The table on the front page is set with made-up machines.
 const EXAMPLE = [
-  ["leviathan", "farid", 256, 512, ["firefox-147.0", "llvm-21.1.8"]],
-  ["otter-box", "otter", 64, 128, ["webkitgtk-2.52"]],
-  ["mini", "juniper", 10, 32, []],
-  ["nyx", "farid", 16, 64, []],
-  ["old-thinkpad", "wren", 8, 16, ["tzdata-2026c"]],
-  ["raspberry-pi", "wren", 4, 8, ["man-pages-6.17"]],
+  ["big-tower", "alice", 256, 512, ["firefox-147.0", "llvm-21.1.8"]],
+  ["workstation", "bob", 64, 128, ["webkitgtk-2.52"]],
+  ["mini", "charlie", 10, 32, []],
+  ["laptop", "alice", 16, 64, []],
+  ["old-laptop", "dana", 8, 16, ["tzdata-2026c"]],
+  ["raspberry-pi", "dana", 4, 8, ["man-pages-6.17"]],
 ];
-const OWNERS = ["farid", "otter", "juniper", "wren"];
+const OWNERS = ["alice", "bob", "charlie", "dana"];
 const MIB_PER_GIB = 1024;
 const CPUS_PER_BUILD = 4;
 
@@ -24,8 +35,10 @@ $("pots").append(
   }),
 );
 
-onSubmit($("create"), async (fields) => {
-  const { slug } = await api("create", fields);
+$("listing").replaceWith(listingBox({ name: "listed", checked: true }));
+
+onSubmit($("create"), async ({ listed, ...fields }) => {
+  const { slug } = await api("create", { ...fields, listing: listing(listed) });
   location.href = `/p/${slug}`;
 });
 
@@ -33,6 +46,41 @@ onSubmit($("create"), async (fields) => {
 onSubmit($("join"), async ({ invite }) => {
   location.href = `/join/${encodeURIComponent(invite.trim().split("/").pop())}`;
 });
+
+// --- The public list -------------------------------------------------
+
+/** How many of a potluck's pots fit in its row. */
+const POTS_SHOWN = 6;
+
+const count = (number, thing) => `${number} ${thing}${number === 1 ? "" : "s"}`;
+
+function listedRow({ name, members, machines, systems, built }, index) {
+  const cores = Math.round(machines.reduce((sum, cpus) => sum + cpus, 0));
+  const facts = [
+    count(members, "member"),
+    count(machines.length, "machine"),
+    systems.join(", "),
+    `${cpuTime(built)} built this week`,
+  ];
+  return html(
+    "li",
+    {},
+    html("div", {}, html("b", {}, name), html("span", { class: "small" }, facts.join(" · "))),
+    html(
+      "div",
+      { class: "few-pots" },
+      ...machines.slice(0, POTS_SHOWN).map((cpus) => plainPot(cpus, enamel(index))),
+    ),
+    html("strong", {}, count(cores, "core")),
+  );
+}
+
+api("listed")
+  .then((potlucks) => {
+    $("largest").hidden = potlucks.length === 0;
+    $("listed").append(...potlucks.map(listedRow));
+  })
+  .catch(console.warn);
 
 const me = await api("me").catch(() => null);
 if (me) {

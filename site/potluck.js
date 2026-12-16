@@ -9,57 +9,18 @@ import {
   gigabytes,
   html,
   lastPart,
+  listing,
+  listingBox,
   live,
   install,
   seat,
   UNAUTHORIZED,
 } from "./common.js";
 import { drawGraph } from "./graph.js";
+import { pick, state } from "./stove.js";
 
 const slug = lastPart();
 const path = `potluck/${encodeURIComponent(slug)}`;
-
-/** How many builds the graph shows, and for how long after they end. */
-const GRAPH_LIMIT = 24;
-const GRAPH_SECONDS = 30 * 60;
-
-const state = ({ ended, outcome }) => {
-  if (outcome === "failed") {
-    return "failed";
-  }
-  return ended ? "done" : "building";
-};
-
-function graphNodes({ jobs, queue, now }, colourOf) {
-  const nodes = new Map();
-  for (const one of queue) {
-    nodes.set(one.derivation, {
-      title: one.name,
-      under: `${one.member} is waiting`,
-      state: "waiting",
-      inputs: one.inputs,
-    });
-  }
-  // Newest first, so a build that was tried twice shows its last try.
-  for (const job of jobs) {
-    const recent = !job.ended || now - job.ended < GRAPH_SECONDS;
-    if (!recent || nodes.has(job.derivation) || nodes.size >= GRAPH_LIMIT) {
-      continue;
-    }
-    nodes.set(job.derivation, {
-      title: job.name,
-      under: job.cost == null ? job.worker : `${job.worker}, ${cpuTime(job.cost)}`,
-      state: state(job),
-      colour: colourOf(job.owner),
-      inputs: job.inputs,
-    });
-  }
-  return [...nodes].map(([id, node]) => ({
-    ...node,
-    id,
-    needs: node.inputs.filter((input) => nodes.has(input)),
-  }));
-}
 
 /** A button that asks once more before it acts. */
 function sure(label, act) {
@@ -139,57 +100,120 @@ function awards(members) {
 
 let drawnBoard = "";
 
-// --- One machine -----------------------------------------------------
+// --- The window with details ------------------------------------------
 
-/** How often to ask again while a machine's details are open. */
+/** How often to ask again while the window is open. */
 const DETAILS_MS = 5000;
 
-let shown;
+/** How many of a build's inputs the window names. */
+const INPUTS_SHOWN = 8;
 
-function drawMachine(machine) {
-  if (!machine) {
-    $("machine").close();
-    return;
-  }
+const STATES = { done: "built", building: "building", failed: "failed", waiting: "waiting" };
 
-  const { offer, building } = machine;
+/** A store path without its hash, as people say it. */
+const label = (derivation) => derivation.replace(/^.*\/[^-]+-/, "").replace(/\.drv$/, "");
+
+function machineFacts(machine) {
+  const { offer, building, made } = machine;
   const heard = machine.heard_ago < 1 ? "just now" : `${machine.heard_ago} s ago`;
-  const facts = [
+  return [
     ["Owner", machine.owner],
     ["Heartbeat", html("span", {}, html("i", { class: "light on" }), ` answered ${heard}`)],
     ["Connected", ago(Date.now() / 1000 - machine.since)],
     ["Building", building.length > 0 ? building.join(", ") : machine.paused ? "paused" : "nothing"],
+    ["Built so far", `${made.builds} for this potluck, ${cpuTime(made.cost)} of CPU time`],
     ["Builds at once", `${building.length} of ${offer.slots} taken`],
     ["CPU", `${offer.cpus} cores, each ${offer.speed.toFixed(1)} times the reference machine's`],
     ["Memory", gigabytes(offer.memory_mib)],
     ["Systems", offer.systems.join(", ")],
     ["Features", offer.features.join(", ") || "none"],
   ];
-  $("machine-name").textContent = machine.name;
-  $("machine-facts").replaceChildren(
+}
+
+function inputNames(inputs) {
+  const names = inputs.slice(0, INPUTS_SHOWN).map(label).join(", ");
+  const more = inputs.length - INPUTS_SHOWN;
+  return more > 0 ? `${names} and ${more} more` : names || "nothing that had to be built";
+}
+
+function buildFacts(derivation, { jobs, queue, now }) {
+  const path = ["Derivation", html("code", {}, derivation)];
+  const waiting = queue.find((one) => one.derivation === derivation);
+  if (waiting) {
+    return [
+      ["State", STATES.waiting],
+      ["Asked for by", `${waiting.member}, ${ago(now - waiting.since)}`],
+      ["System", waiting.system],
+      ["Needs", inputNames(waiting.inputs)],
+      path,
+    ];
+  }
+
+  const job = jobs.find((one) => one.derivation === derivation);
+  if (!job) {
+    return null;
+  }
+  const started = job.started ?? job.placed;
+  return [
+    ["State", STATES[state(job)]],
+    ["Asked for by", `${job.client}, ${ago(now - job.placed)}`],
+    ["Machine", `${job.worker}, ${job.owner}'s`],
+    ["Took", cpuTime((job.ended ?? now) - started)],
+    job.cost != null && ["Cost", `${cpuTime(job.cost)} of CPU time`],
+    ["System", job.system],
+    ["Needs", inputNames(job.inputs)],
+    path,
+    job.ended && [
+      "Log",
+      html(
+        "div",
+        {},
+        command(`nix log ${derivation}`),
+        html("p", { class: "small" }, `On the machine that asked, ${job.client}'s.`),
+      ),
+    ],
+  ].filter(Boolean);
+}
+
+/** What the window is about: gives its title and facts from fresh data. */
+let shown;
+
+async function refreshDetails() {
+  const { title, facts } = shown(await api(path));
+  if (!facts) {
+    $("details").close();
+    return;
+  }
+
+  $("details-name").textContent = title;
+  $("details-facts").replaceChildren(
     ...facts.flatMap(([name, value]) => [html("dt", {}, name), html("dd", {}, value)]),
   );
 }
 
-async function refreshMachine() {
-  const { machines } = await api(path);
-  drawMachine(machines.find(({ key }) => key === shown));
+async function showDetails(about) {
+  shown = about;
+  await refreshDetails();
+  $("details").showModal();
 }
 
-async function showMachine(key) {
-  shown = key;
-  await refreshMachine();
-  $("machine").showModal();
-}
+const showMachine = (key) =>
+  showDetails(({ machines }) => {
+    const machine = machines.find((one) => one.key === key);
+    return { title: machine?.name, facts: machine && machineFacts(machine) };
+  });
 
-$("machine-close").addEventListener("click", () => $("machine").close());
+const showBuild = (derivation) =>
+  showDetails((pool) => ({ title: label(derivation), facts: buildFacts(derivation, pool) }));
+
+$("details-close").addEventListener("click", () => $("details").close());
 // A click beside the window is a click on the dialog itself.
-$("machine").addEventListener("click", ({ target }) => {
-  if (target === $("machine")) {
-    $("machine").close();
+$("details").addEventListener("click", ({ target }) => {
+  if (target === $("details")) {
+    $("details").close();
   }
 });
-setInterval(() => $("machine").open && refreshMachine().catch(console.warn), DETAILS_MS);
+setInterval(() => $("details").open && refreshDetails().catch(console.warn), DETAILS_MS);
 
 async function draw() {
   const pool = await api(path);
@@ -219,14 +243,15 @@ async function draw() {
   );
 
   // The graph.
-  const nodes = graphNodes(pool, colourOf);
+  const { nodes, left } = pick(pool, colourOf);
   $("graph").toggleAttribute("hidden", nodes.length === 0);
   $("legend").hidden = nodes.length === 0;
+  const rest = left > 0 ? " Older ones are left out." : "";
   $("graph-note").textContent =
     nodes.length === 0
       ? "Nothing in the last half hour. Builds show up here as they start."
-      : "What is needed first is on the left.";
-  drawGraph($("graph"), nodes);
+      : `Under way, waiting, or over in the last half hour. Lines lead from a build to what needs it.${rest}`;
+  drawGraph($("graph"), nodes, showBuild);
 
   // The queue.
   $("queue-note").textContent =
@@ -276,8 +301,15 @@ async function draw() {
     $("invite").replaceChildren(command(invite));
   }
   $("rotate-row").hidden = !pool.admin;
+  $("listing").hidden = !pool.admin;
+  $("listing").querySelector("input").checked = pool.listing === "listed";
 }
 
+$("listing").append(
+  listingBox({
+    change: ({ target }) => api(`${path}/listing`, { listing: listing(target.checked) }),
+  }),
+);
 $("rotate").addEventListener("click", () => api(`${path}/invite`, {}));
 
 const makeCode = html("button", { type: "button", class: "button" }, "Add a machine");

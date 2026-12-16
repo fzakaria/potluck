@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use potluck_protocol::{Build, EndpointId, JobId, Outcome};
+use potluck_protocol::{Build, EndpointId, JobId, Listing, Outcome};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::credit;
@@ -44,7 +45,9 @@ CREATE TABLE IF NOT EXISTS potlucks (
     slug    TEXT NOT NULL UNIQUE,
     name    TEXT NOT NULL,
     invite  TEXT NOT NULL UNIQUE,
-    created INTEGER NOT NULL
+    created INTEGER NOT NULL,
+    -- Whether strangers see its name and totals.
+    listed  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS memberships (
@@ -84,6 +87,7 @@ CREATE TABLE IF NOT EXISTS builds (
 );
 CREATE INDEX IF NOT EXISTS builds_by_derivation ON builds (derivation);
 CREATE INDEX IF NOT EXISTS builds_by_potluck ON builds (potluck, id);
+CREATE INDEX IF NOT EXISTS builds_under_way ON builds (potluck) WHERE ended IS NULL;
 
 -- What the leaderboard adds up, one row for a member's day.
 CREATE TABLE IF NOT EXISTS tallies (
@@ -107,6 +111,7 @@ pub struct Potluck {
     pub slug: String,
     pub name: String,
     pub invite: String,
+    pub listing: Listing,
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +166,14 @@ pub struct Tally {
     pub standby: f64,
 }
 
+/// The builds a machine finished, and what they cost in CPU-seconds of the
+/// reference machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Made {
+    pub builds: u32,
+    pub cost: f64,
+}
+
 /// One side of a ledger entry.
 #[derive(Clone, Copy, Debug)]
 pub enum Entry {
@@ -186,6 +199,10 @@ impl Store {
         db.pragma_update(None, "journal_mode", "wal")?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch(SCHEMA)?;
+        // A potluck from before the list stays off it.
+        if !db.column_exists(None, "potlucks", "listed")? {
+            db.execute_batch("ALTER TABLE potlucks ADD listed INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self { db })
     }
 
@@ -290,11 +307,13 @@ impl Store {
         slug: &str,
         name: &str,
         invite: &str,
+        listing: Listing,
         now: Time,
     ) -> Result<PotluckId> {
         self.db.execute(
-            "INSERT INTO potlucks (slug, name, invite, created) VALUES (?1, ?2, ?3, ?4)",
-            params![slug, name, invite, now],
+            "INSERT INTO potlucks (slug, name, invite, created, listed)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![slug, name, invite, now, listing == Listing::Listed],
         )?;
         Ok(self.db.last_insert_rowid())
     }
@@ -308,18 +327,35 @@ impl Store {
     }
 
     fn one_potluck(&self, condition: &str, value: &str) -> Result<Option<Potluck>> {
-        let query = format!("SELECT id, slug, name, invite FROM potlucks WHERE {condition}");
+        let query =
+            format!("SELECT id, slug, name, invite, listed FROM potlucks WHERE {condition}");
         Ok(self.db.query_row(&query, [value], potluck).optional()?)
     }
 
     /// The member's potlucks, in the order they were joined.
     pub fn potlucks(&self, member: MemberId) -> Result<Vec<Potluck>> {
         let mut query = self.db.prepare(
-            "SELECT id, slug, name, invite FROM potlucks
+            "SELECT id, slug, name, invite, listed FROM potlucks
              JOIN memberships ON potluck = id WHERE member = ?1 ORDER BY joined, id",
         )?;
         let rows = query.query_map([member], potluck)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn listed_potlucks(&self) -> Result<Vec<Potluck>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id, slug, name, invite, listed FROM potlucks WHERE listed")?;
+        let rows = query.query_map([], potluck)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {
+        self.db.execute(
+            "UPDATE potlucks SET listed = ?2 WHERE id = ?1",
+            params![potluck, listing == Listing::Listed],
+        )?;
+        Ok(())
     }
 
     pub fn set_invite(&self, potluck: PotluckId, invite: &str) -> Result<()> {
@@ -485,14 +521,31 @@ impl Store {
         Ok(())
     }
 
-    /// The latest builds, newest first.
+    /// The last builds, and whatever is still under way, the newest first.
     pub fn recent_jobs(&self, potluck: PotluckId, limit: u32) -> Result<Vec<Job>> {
         let query = format!(
-            "SELECT {JOB_COLUMNS} FROM builds WHERE potluck = ?1 ORDER BY id DESC LIMIT ?2"
+            "SELECT {JOB_COLUMNS} FROM builds WHERE potluck = ?1 AND (ended IS NULL OR id IN
+             (SELECT id FROM builds WHERE potluck = ?1 ORDER BY id DESC LIMIT ?2))
+             ORDER BY id DESC"
         );
         let mut query = self.db.prepare(&query)?;
         let rows = query.query_map(params![potluck, limit], job)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What a machine has built for a potluck since it joined.
+    pub fn made(&self, worker: EndpointId, potluck: PotluckId) -> Result<Made> {
+        Ok(self.db.query_row(
+            "SELECT count(*), total(cpu_seconds * speed) FROM builds
+             WHERE potluck = ?1 AND worker = ?2 AND outcome = 'built'",
+            params![potluck, worker.to_string()],
+            |row| {
+                Ok(Made {
+                    builds: row.get(0)?,
+                    cost: row.get(1)?,
+                })
+            },
+        )?)
     }
 
     /// The machines that have built a derivation.
@@ -619,6 +672,11 @@ fn potluck(row: &Row) -> rusqlite::Result<Potluck> {
         slug: row.get(1)?,
         name: row.get(2)?,
         invite: row.get(3)?,
+        listing: if row.get(4)? {
+            Listing::Listed
+        } else {
+            Listing::Hidden
+        },
     })
 }
 
@@ -669,7 +727,9 @@ mod tests {
     fn club() -> (Store, PotluckId, MemberId) {
         let store = Store::in_memory();
         let member = store.add_member("ada", 0).unwrap();
-        let potluck = store.add_potluck("club", "Club", "club-1", 0).unwrap();
+        let potluck = store
+            .add_potluck("club", "Club", "club-1", Listing::Hidden, 0)
+            .unwrap();
         store
             .add_membership(potluck, member, Role::Admin, 0)
             .unwrap();
@@ -722,7 +782,9 @@ mod tests {
     #[test]
     fn a_barred_machine_keeps_its_other_potlucks() {
         let (store, first, member) = club();
-        let second = store.add_potluck("two", "Two", "two-1", 0).unwrap();
+        let second = store
+            .add_potluck("two", "Two", "two-1", Listing::Hidden, 0)
+            .unwrap();
         store
             .add_membership(second, member, Role::Member, 1)
             .unwrap();
@@ -744,5 +806,22 @@ mod tests {
     fn names_become_slugs() {
         assert_eq!(slug("Sunday Builders!").unwrap(), "sunday-builders");
         assert!(slug("!!!").is_err());
+    }
+
+    // A database from before the public list opens, and what is in it
+    // stays hidden.
+    #[test]
+    fn an_old_potluck_stays_hidden() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE potlucks (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE,
+             name TEXT NOT NULL, invite TEXT NOT NULL UNIQUE, created INTEGER NOT NULL);
+             INSERT INTO potlucks VALUES (1, 'old', 'Old', 'old-code', 0);",
+        )
+        .unwrap();
+
+        let store = Store::prepare(db).unwrap();
+        let old = store.potluck_by_slug("old").unwrap().unwrap();
+        assert_eq!(old.listing, Listing::Hidden);
     }
 }

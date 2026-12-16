@@ -23,6 +23,13 @@ pkgs.testers.runNixOSTest {
       imports = [ (network.home aliceVlan) ];
       # Every build has to leave this machine.
       nix.settings.max-jobs = 0;
+      # As on other systems, where nix-daemon finds a shell and no Nix.
+      systemd.services.nix-daemon.environment.PATH = pkgs.lib.mkForce (
+        pkgs.lib.makeBinPath [
+          pkgs.bash
+          pkgs.coreutils
+        ]
+      );
       # Somebody whom Nix does not trust with settings.
       users.users.ann.isNormalUser = true;
     };
@@ -65,6 +72,12 @@ pkgs.testers.runNixOSTest {
         bob.succeed(f"potluck join {invite} --as bob")
         alice.wait_until_succeeds("potluck status | grep 'alice: online'")
         bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs, 1 builds at once'")
+
+    with subtest("a stranger sees the totals of a listed potluck, and nothing else"):
+        listed = public.wait_until_succeeds(f"curl -sf {SERVER}/api/listed | grep Sunday", timeout=60)
+        for secret in ["alice", "bob", "join", invite.split("/")[-1]]:
+            assert secret not in listed, listed
+        public.succeed(f"echo '{listed.strip()}' | jq -e '.[0].members == 2 and .[0].machines == [1]'")
 
     with subtest("a question asked without the service leaves the worker online"):
         bob.succeed("potluck --socket /tmp/none status | grep 'lends 1 CPUs'")
