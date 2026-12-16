@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, Stream, StreamExt};
 use potluck_protocol::{
     Answer, Question, SOCKET_PATH, SecretKey, ToCoordinator, ToMachine, challenge_text,
@@ -12,7 +12,10 @@ use tokio::{
     sync::{mpsc, oneshot},
     time,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{self, Message, http::StatusCode},
+};
 
 /// The coordinator pings every twenty seconds. After this long without
 /// one the connection is dead.
@@ -117,7 +120,8 @@ async fn session(
     let url = format!("{}{SOCKET_PATH}", account.server.replacen("http", "ws", 1));
     let (mut socket, _) = time::timeout(CONNECT_TIMEOUT, connect_async(&url))
         .await
-        .context("timed out")??;
+        .context("timed out")?
+        .map_err(explain)?;
 
     // Prove the key.
     let ToMachine::Challenge { nonce } = receive(&mut socket).await? else {
@@ -159,6 +163,23 @@ async fn session(
     }
 }
 
+/// A coordinator lets everybody connect and asks for the key afterwards,
+/// so a 401 or a 403 is from a proxy in front of it.
+fn explain(error: tungstenite::Error) -> anyhow::Error {
+    let tungstenite::Error::Http(response) = &error else {
+        return error.into();
+    };
+    let status = response.status();
+    if status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN {
+        return error.into();
+    }
+
+    anyhow!(
+        "a proxy in front of the coordinator wants a login ({status}), \
+         which a machine does not have: the address has to be public"
+    )
+}
+
 type SocketResult = Result<Message, tokio_tungstenite::tungstenite::Error>;
 
 /// The next message that is not a ping. Reading is what answers pings.
@@ -178,8 +199,71 @@ fn text(message: &ToCoordinator) -> Result<Message> {
     Ok(Message::Text(serde_json::to_string(message)?.into()))
 }
 
-/// Connect, ask one thing, and leave.
+/// Connect, ask one thing, and leave. Somebody is waiting for this, so
+/// the first thing that goes wrong is the answer.
 pub async fn ask_once(account: Account, question: Question) -> Result<Answer> {
     let (events, _ignored) = mpsc::unbounded_channel();
-    Coordinator::connect(account, events).ask(question).await
+    let (asks, mut asked) = mpsc::channel(1);
+    let (_says, mut said) = mpsc::unbounded_channel();
+    let (sender, answer) = oneshot::channel();
+    let _ = asks
+        .send(Asked {
+            question,
+            answer: sender,
+        })
+        .await;
+
+    let exchange = async {
+        tokio::select! {
+            answer = answer => answer.context("the coordinator does not answer"),
+            ended = session(&account, &events, &mut asked, &mut said) => match ended {
+                Ok(Ended::NobodyAsks) => bail!("the coordinator does not answer"),
+                Err(error) => Err(error),
+            },
+        }
+    };
+    time::timeout(ANSWER_TIMEOUT, exchange)
+        .await
+        .context("the coordinator does not answer")?
+        .with_context(|| format!("asking {}", account.server))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    // A proxy that wants a login answers 401 before the coordinator sees
+    // anything. A command has to say so at once, and not try again until
+    // it times out. The proxy here is a socket with that one answer.
+    #[tokio::test]
+    async fn a_refusal_ends_the_command() {
+        const SOON: Duration = Duration::from_secs(5);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let account = Account {
+            server,
+            key: SecretKey::from_bytes(&[7; 32]),
+            name: "test".into(),
+        };
+        let error = time::timeout(SOON, ask_once(account, Question::Status))
+            .await
+            .expect("it kept trying")
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("login"), "{error:#}");
+    }
 }
