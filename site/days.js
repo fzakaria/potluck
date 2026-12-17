@@ -4,9 +4,6 @@ import { count, cpuTime, html } from "./common.js";
 
 export const DAYS_SHOWN = 30;
 
-/** With builds on fewer days than this, there is nothing to compare. */
-const DAYS_NEEDED = 3;
-
 const DAY_SECONDS = 24 * 3600;
 
 /** Every day up to today. The server leaves out those without builds. */
@@ -25,7 +22,7 @@ export const total = (days) =>
     cost: 0,
   });
 
-export const worthShowing = (days) => days.filter(({ builds }) => builds > 0).length >= DAYS_NEEDED;
+export const worthShowing = (days) => days.some(({ builds }) => builds > 0);
 
 /** The server's days are in UTC, so their names are too. */
 const dateOf = (day) =>

@@ -22,10 +22,10 @@ test("the total is of the days shown", () => {
   assert.deepEqual(total(days), { builds: 3, cost: 8 });
 });
 
-// One or two bars say nothing, so the chart waits for a third day.
-test("a chart needs three days with builds", () => {
+// The first build brings the chart. Before it there is nothing to draw.
+test("a chart needs a build", () => {
   const shown = (days) => worthShowing(span({ days, now: 100 * DAY }));
 
-  assert.equal(shown([day(99, 1, 1), day(100, 1, 1)]), false);
-  assert.equal(shown([day(90, 1, 1), day(99, 1, 1), day(100, 1, 1)]), true);
+  assert.equal(shown([]), false);
+  assert.equal(shown([day(100, 1, 1)]), true);
 });
