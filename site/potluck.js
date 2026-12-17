@@ -3,6 +3,7 @@ import {
   ago,
   api,
   command,
+  count,
   cpuTime,
   credit,
   enamel,
@@ -240,11 +241,17 @@ async function draw() {
 
   // The table.
   const cpus = pool.machines.reduce((sum, { offer }) => sum + offer.cpus, 0);
-  const count = pool.machines.length;
+  const owners = new Set(pool.machines.map(({ owner }) => owner));
+  const without = pool.members.filter(({ name }) => !owners.has(name)).length;
+  const size = [
+    count(pool.machines.length, "machine"),
+    count(cpus, "core"),
+    count(pool.members.length, "member"),
+  ].join(", ");
   $("summary").textContent =
-    count === 0
+    pool.machines.length === 0
       ? "The table is set and nobody has brought a machine yet."
-      : `${count} machine${count > 1 ? "s" : ""} and ${cpus} cores from ${new Set(pool.machines.map(({ owner }) => owner)).size} of ${pool.members.length} members.`;
+      : `${size}${without > 0 ? `, ${without} of them without a machine online` : ""}.`;
   $("pots").replaceChildren(
     ...pool.machines.map((machine) =>
       seat(machine, colourOf(machine.owner), () => {
