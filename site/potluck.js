@@ -453,6 +453,7 @@ $("listing").append(
     change: ({ target }) => api(`${path}/listing`, { listing: listing(target.checked) }),
   }),
 );
+$("rotate-row").append(...noted("What changes?", "The old link stops working. Members stay in."));
 $("rotate").addEventListener("click", () => api(`${path}/invite`, {}));
 
 const makeCode = html("button", { type: "button", class: "button" }, "Add a machine");
