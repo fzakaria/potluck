@@ -103,6 +103,16 @@ CREATE TABLE IF NOT EXISTS tallies (
     standby REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (potluck, member, day)
 );
+
+-- What a potluck's machines built in a day, for its chart. Adding up the
+-- builds for every page would take long in a busy potluck.
+CREATE TABLE IF NOT EXISTS days (
+    potluck INTEGER NOT NULL REFERENCES potlucks,
+    day     INTEGER NOT NULL,
+    builds  INTEGER NOT NULL,
+    cost    REAL NOT NULL,
+    PRIMARY KEY (potluck, day)
+);
 ";
 
 pub struct Store {
@@ -178,6 +188,16 @@ pub struct Made {
     pub cost: f64,
 }
 
+/// The builds that ended on one day, whether they worked or not, and what
+/// they cost in CPU-seconds of the reference machine.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Day {
+    /// Counted from 1970, in UTC.
+    pub day: i64,
+    pub builds: u32,
+    pub cost: f64,
+}
+
 /// One side of a ledger entry.
 #[derive(Clone, Copy, Debug)]
 pub enum Entry {
@@ -209,7 +229,20 @@ impl Store {
         db.pragma_update(None, "synchronous", "normal")?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.set_prepared_statement_cache_capacity(STATEMENTS);
-        db.execute_batch(SCHEMA)?;
+
+        // Days were not counted at first. Their builds are all there.
+        let counted = db.table_exists(None, "days")?;
+        let transaction = db.unchecked_transaction()?;
+        transaction.execute_batch(SCHEMA)?;
+        if !counted {
+            transaction.execute(
+                "INSERT INTO days SELECT potluck, ended / ?1, count(*), total(cpu_seconds * speed)
+                 FROM builds WHERE ended IS NOT NULL AND cpu_seconds IS NOT NULL GROUP BY 1, 2",
+                [DAY],
+            )?;
+        }
+        transaction.commit()?;
+
         // A potluck from before the list stays off it.
         if !db.column_exists(None, "potlucks", "listed")? {
             db.execute_batch("ALTER TABLE potlucks ADD listed INTEGER NOT NULL DEFAULT 0")?;
@@ -615,6 +648,31 @@ impl Store {
         )?)
     }
 
+    /// Add a build that has just ended to its day.
+    pub fn count_build(&self, potluck: PotluckId, cost: f64, now: Time) -> Result<()> {
+        self.run(
+            "INSERT INTO days (potluck, day, builds, cost) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT DO UPDATE SET builds = builds + 1, cost = cost + excluded.cost",
+            params![potluck, now / DAY, cost],
+        )?;
+        Ok(())
+    }
+
+    /// The last days, today included, without those that had no builds.
+    pub fn days(&self, potluck: PotluckId, days: i64, now: Time) -> Result<Vec<Day>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT day, builds, cost FROM days WHERE potluck = ?1 AND day > ?2 ORDER BY day",
+        )?;
+        let rows = query.query_map(params![potluck, now / DAY - days], |row| {
+            Ok(Day {
+                day: row.get(0)?,
+                builds: row.get(1)?,
+                cost: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The machines that have built a derivation.
     pub fn built_by(&self, derivation: &str) -> Result<Vec<EndpointId>> {
         let mut query = self.db.prepare_cached(
@@ -897,5 +955,53 @@ mod tests {
         let store = Store::prepare(db).unwrap();
         let old = store.potluck_by_slug("old").unwrap().unwrap();
         assert_eq!(old.listing, Listing::Hidden);
+    }
+
+    // Builds add up by the day they ended on, for one potluck and back to
+    // the day that was asked for.
+    #[test]
+    fn a_day_adds_up_its_builds() {
+        let (store, potluck, _) = club();
+        let other = store
+            .add_potluck("other", "Other", "other-1", Listing::Hidden, 0)
+            .unwrap();
+        store.count_build(potluck, 5.0, DAY - 1).unwrap();
+        store.count_build(potluck, 1.0, DAY).unwrap();
+        store.count_build(potluck, 2.0, 2 * DAY - 1).unwrap();
+        store.count_build(other, 9.0, DAY).unwrap();
+
+        let second = Day {
+            day: 1,
+            builds: 2,
+            cost: 3.0,
+        };
+        assert_eq!(store.days(potluck, 1, DAY).unwrap(), [second]);
+        assert_eq!(store.days(potluck, 2, DAY).unwrap().len(), 2);
+    }
+
+    // A database from before the days were counted has them counted once,
+    // from its builds. Opening it again adds nothing.
+    #[test]
+    fn older_builds_are_counted_once() {
+        let (store, potluck, member) = club();
+        store
+            .db
+            .execute(
+                "INSERT INTO builds (potluck, client, worker, worker_name, owner, speed,
+                     derivation, inputs, system, placed, ended, cpu_seconds)
+                 VALUES (?1, ?2, '', '', ?2, 0.5, '', '[]', '', 0, 7, 10.0)",
+                params![potluck, member],
+            )
+            .unwrap();
+        store.db.execute_batch("DROP TABLE days").unwrap();
+
+        let store = Store::prepare(store.db).unwrap();
+        let store = Store::prepare(store.db).unwrap();
+        let first = Day {
+            day: 0,
+            builds: 1,
+            cost: 5.0,
+        };
+        assert_eq!(store.days(potluck, 1, 8).unwrap(), [first]);
     }
 }

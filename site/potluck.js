@@ -18,6 +18,7 @@ import {
   seat,
   UNAUTHORIZED,
 } from "./common.js";
+import { daysChart, span, worthShowing } from "./days.js";
 import { drawGraph } from "./graph.js";
 import { pick, state } from "./stove.js";
 
@@ -106,6 +107,7 @@ function awards(members) {
 }
 
 let drawnBoard = "";
+const drawDays = daysChart($("days-bars"), $("days-words"));
 
 // --- The window with details ------------------------------------------
 
@@ -268,6 +270,13 @@ async function draw() {
   $("graph-note").hidden = nodes.length > 0;
   drawGraph($("graph"), nodes, showBuild);
 
+  // The days.
+  const days = span(pool);
+  const { most, first } = drawDays(days);
+  $("days").hidden = !worthShowing(days);
+  $("days-most").textContent = most;
+  $("days-first").textContent = first;
+
   // The queue.
   $("queue-note").textContent =
     pool.queue.length === 0 ? "Nobody is waiting." : "The most credit goes first.";
@@ -325,6 +334,13 @@ $("stove").replaceChildren(
     "On the stove",
     "Builds that are under way, waiting for a machine, or finished in the last half hour. When there are many, the oldest are left out.",
     "Press a build to see more about it.",
+  ),
+);
+$("days-title").replaceChildren(
+  ...noted(
+    "Built per day",
+    "The CPU time of everything this potluck's machines built, counted as on the reference machine.",
+    "Builds that failed and builds on your own machines are in it too. Days start at midnight UTC.",
   ),
 );
 $("standing").replaceChildren(

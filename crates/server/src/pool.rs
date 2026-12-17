@@ -336,15 +336,17 @@ impl Pool {
             return Ok(());
         }
 
-        // Building on your own machine is nobody's favour.
-        if job.owner != job.client
-            && let Some(cpu_seconds) = cpu_seconds
-        {
+        if let Some(cpu_seconds) = cpu_seconds {
             let worth = credit::build(cpu_seconds, job.speed);
-            self.store
-                .enter(job.potluck, job.owner, Entry::Brought(worth), now)?;
-            self.store
-                .enter(job.potluck, job.client, Entry::Eaten(worth), now)?;
+            self.store.count_build(job.potluck, worth, now)?;
+
+            // Building on your own machine is nobody's favour.
+            if job.owner != job.client {
+                self.store
+                    .enter(job.potluck, job.owner, Entry::Brought(worth), now)?;
+                self.store
+                    .enter(job.potluck, job.client, Entry::Eaten(worth), now)?;
+            }
         }
 
         self.change_for(job.owner)?;
@@ -1451,5 +1453,23 @@ mod tests {
 
         assert_eq!(earned(8.0, Some(4)), earned(4.0, None));
         assert_eq!(earned(2.0, Some(4)), earned(2.0, None));
+    }
+
+    // A build on the member's own machine moves no credit, but the
+    // potluck's day counts it like any other. A job that was lost, whose
+    // CPU time nobody knows, is not counted.
+    #[test]
+    fn every_finished_build_is_in_its_day() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(2, &[]), 0).unwrap();
+        let favour = club.placed(BEN, "hello", 1).job;
+        let lost = club.placed(BEN, "lost", 1).job;
+        club.pool.ended(key(ADA), favour, 3.0, 2).unwrap();
+        club.pool.end(lost, None, 2).unwrap();
+
+        let potluck = club.pool.store.job(favour).unwrap().unwrap().potluck;
+        let days = club.pool.store.days(potluck, 1, 2).unwrap();
+        let worth = credit::build(3.0, offer(2, &[]).speed);
+        assert_eq!((days[0].builds, days[0].cost), (1, worth));
     }
 }

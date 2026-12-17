@@ -23,7 +23,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::{
     App, now,
     pool::{Change, Joiner, Listed, Pool, Totals},
-    store::{Made, MemberId, Membership, Potluck, PotluckId, Role, Time},
+    store::{Day, Made, MemberId, Membership, Potluck, PotluckId, Role, Time},
 };
 
 const COOKIE: &str = "potluck";
@@ -33,6 +33,9 @@ const COOKIE_SECONDS: u32 = 365 * 24 * 3600;
 
 /// The leaderboard's span.
 const BOARD_DAYS: i64 = 7;
+
+/// The span of a potluck's chart.
+const CHART_DAYS: i64 = 30;
 
 /// How many builds a page shows, the ones under way included.
 const JOBS_SHOWN: u32 = 60;
@@ -406,6 +409,7 @@ struct PotluckView {
     you: String,
     admin: bool,
     now: i64,
+    days: Vec<Day>,
     machines: Vec<MachineView>,
     jobs: Vec<JobView>,
     queue: Vec<QueueView>,
@@ -540,6 +544,7 @@ async fn potluck(
         slug: potluck.slug,
         invite: potluck.invite,
         now,
+        days: pool.store.days(potluck.id, CHART_DAYS, now)?,
         machines: all_machines,
         jobs,
         queue,
