@@ -11,7 +11,7 @@
 <p align="center">
   <a href="#getting-started">Getting started</a> ·
   <a href="docs/non-nixos.md">What about non-NixOS?</a> ·
-  <a href="https://potluck.exe.xyz/how">How it works</a> ·
+  <a href="https://nixpotluck.dev/how">How it works</a> ·
   <a href="docs/design.md">Design</a>
 </p>
 
@@ -43,14 +43,14 @@ These steps are for NixOS. [What about non-NixOS?](docs/non-nixos.md)
    services.potluck.lend.memory = "8G";
    ```
 
-2. Start a potluck at <https://potluck.exe.xyz>, or open the invite
+2. Start a potluck at <https://nixpotluck.dev>, or open the invite
    somebody sent you.
 
 3. Make the machine yours. Press "Make a code" on
-   [your page](https://potluck.exe.xyz/me) and run what it shows:
+   [your page](https://nixpotluck.dev/me) and run what it shows:
 
    ```console
-   $ sudo potluck join https://potluck.exe.xyz/code/...
+   $ sudo potluck join https://nixpotluck.dev/code/...
    ```
 
 4. Build as you always do:
@@ -73,7 +73,7 @@ everything out.
 | `potluck test`          | Have another machine build something tiny, to see it works    |
 | `potluck create <name>` | Start a potluck from the terminal                             |
 
-`create` also wants `--server https://potluck.exe.xyz`. The site lists
+`create` also wants `--server https://nixpotluck.dev`. The site lists
 new potlucks by name and size; `--hidden` keeps yours off.
 
 `join` and `create` need `sudo` on NixOS, because the key belongs to the
@@ -81,7 +81,7 @@ service. The others work for anybody in `wheel`.
 
 To join a potluck, use the invite a member sent you (`/join/...`). To add
 another machine or your phone to yourself, make a code on
-[your page](https://potluck.exe.xyz/me) (`/code/...`). Everything you add
+[your page](https://nixpotluck.dev/me) (`/code/...`). Everything you add
 shares your credit. A phone can scan the code.
 
 ### Your own coordinator

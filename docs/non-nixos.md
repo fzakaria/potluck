@@ -18,7 +18,7 @@ $ potluck join <link>
 ```
 
 The link is an invite, or a code from
-[your page](https://potluck.exe.xyz/me) if you are in a potluck already.
+[your page](https://nixpotluck.dev/me) if you are in a potluck already.
 
 ## Build
 

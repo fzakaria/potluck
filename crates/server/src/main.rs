@@ -19,7 +19,10 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    http::{HeaderName, HeaderValue},
+    extract::{Request, State},
+    http::{HeaderName, HeaderValue, Method, header::HOST},
+    middleware::{self, Next},
+    response::{IntoResponse, Redirect, Response},
     routing::any,
 };
 use clap::Parser;
@@ -94,6 +97,7 @@ async fn main() -> Result<()> {
         .route_service("/me", page("me.html"))
         .route_service("/how", page("how.html"))
         .fallback_service(pages)
+        .layer(middleware::from_fn_with_state(app.clone(), to_our_address))
         .layer(header("referrer-policy", "no-referrer"))
         // Every file in the Nix store is from 1970, so a browser that
         // asked whether a page is newer would be told no for ever.
@@ -113,6 +117,28 @@ fn header(name: &'static str, value: &'static str) -> SetResponseHeaderLayer<Hea
     )
 }
 
+/// A coordinator can be reached by an address it had before. Pages go to
+/// the one it has now. Machines stay where they are, as they speak to the
+/// API and would gain nothing.
+async fn to_our_address(State(app): State<App>, request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(HOST)
+        .and_then(|host| host.to_str().ok());
+    let page = request.method() == Method::GET && !request.uri().path().starts_with("/api/");
+    match elsewhere(&app.url, host, &request.uri().to_string()) {
+        Some(address) if page => Redirect::permanent(&address).into_response(),
+        _ => next.run(request).await,
+    }
+}
+
+/// Where a page is, if `host` is not the one it is at. Only an address with
+/// HTTPS is somebody's public one, and others are for trying things out.
+fn elsewhere(url: &str, host: Option<&str>, path: &str) -> Option<String> {
+    let ours = url.strip_prefix("https://")?;
+    (host? != ours).then(|| format!("{url}{path}"))
+}
+
 async fn tick(app: App) {
     let mut interval = time::interval(TICK);
     let mut last = Instant::now();
@@ -123,5 +149,24 @@ async fn tick(app: App) {
         if let Err(error) = app.pool().tick(now(), elapsed) {
             eprintln!("the clock's work failed: {error:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A page at an old address is sent to the same page at the new one. The
+    // right address, and one without HTTPS, are left alone.
+    #[test]
+    fn an_old_address_leads_to_the_new_one() {
+        let url = "https://new.example";
+        let went = elsewhere(url, Some("old.example"), "/code/abc?x=1");
+        assert_eq!(went.unwrap(), "https://new.example/code/abc?x=1");
+        assert_eq!(elsewhere(url, Some("new.example"), "/"), None);
+        assert_eq!(
+            elsewhere("http://localhost:1", Some("127.0.0.1:1"), "/"),
+            None
+        );
     }
 }
