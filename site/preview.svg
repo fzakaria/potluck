@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <!-- What chats and social sites show for a link. The build makes a PNG of it, as they take no SVG. -->
+  <defs>
+    <pattern id="cloth" width="60" height="60" patternUnits="userSpaceOnUse" y="500">
+      <path d="M0 0h30v60H0zM0 30h60v30H0z" fill="#3f6fb5" fill-opacity=".3"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="#f3f6fa"/>
+  <rect y="500" width="1200" height="130" fill="#fff"/>
+  <rect y="500" width="1200" height="130" fill="url(#cloth)"/>
+  <g font-family="Inter" fill="#18202e">
+    <text x="72" y="142" font-size="92" font-weight="700" letter-spacing="-3">Potluck</text>
+    <text x="76" y="206" font-size="38" font-weight="500" fill="#5b6678">Bring a machine, share the Nix builds.</text>
+    <text x="1128" y="142" font-size="28" font-weight="500" text-anchor="end" fill="#2f5fa8">nixpotluck.dev</text>
+  </g>
+  <path d="M84.5 455.0h18.0M237.5 455.0h18.0" stroke="#c98a12" stroke-width="10.5" stroke-linecap="round"/><path d="M98.0 432.7h144.0v62.5a26.8 26.8 0 0 1-26.8 26.8H124.8a26.8 26.8 0 0 1-26.8-26.8z" fill="#c98a12"/><path d="M98.0 432.7h144.0v9.0H98.0z" fill="#9f6d0e"/><path d="M99.0 431.7a71.0 23.0 0 0 1 142.0 0z" fill="#e0a030"/><circle cx="170" cy="406.7" r="6.0" fill="#18202e"/>
+  <path d="M382.0 333.2c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M400.0 333.2c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M418.0 333.2c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M275.5 418.8h18.0M506.5 418.8h18.0" stroke="#cf4438" stroke-width="10.5" stroke-linecap="round"/><path d="M289.0 384.4h222.0v96.3a41.3 41.3 0 0 1-41.3 41.3H330.3a41.3 41.3 0 0 1-41.3-41.3z" fill="#cf4438"/><path d="M289.0 384.4h222.0v9.0H289.0z" fill="#a4362c"/><path d="M290.0 383.4a110.0 35.5 0 0 1 220.0 0z" fill="#e4675b"/><circle cx="400" cy="345.8" r="6.0" fill="#18202e"/>
+  <path d="M564.2 464.1h18.0M697.8 464.1h18.0" stroke="#84509a" stroke-width="10.5" stroke-linecap="round"/><path d="M577.8 444.8h124.5v54.0a23.2 23.2 0 0 1-23.2 23.2H600.9a23.2 23.2 0 0 1-23.2-23.2z" fill="#84509a"/><path d="M577.8 444.8h124.5v9.0H577.8z" fill="#683f7a"/><path d="M578.8 443.8a61.2 19.9 0 0 1 122.5 0z" fill="#9d68b4"/><circle cx="640" cy="421.9" r="6.0" fill="#18202e"/>
+  <path d="M818.0 364.8c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M836.0 364.8c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M854.0 364.8c-7.5-10.5 7.5-16.5 0-27.0" fill="none" stroke="#5b6678" stroke-width="4.5" stroke-linecap="round" opacity=".5"/><path d="M731.0 436.9h18.0M923.0 436.9h18.0" stroke="#3b8757" stroke-width="10.5" stroke-linecap="round"/><path d="M744.5 408.5h183.0v79.4a34.0 34.0 0 0 1-34.0 34.0H778.5a34.0 34.0 0 0 1-34.0-34.0z" fill="#3b8757"/><path d="M744.5 408.5h183.0v9.0H744.5z" fill="#2f6b45"/><path d="M745.5 407.5a90.5 29.3 0 0 1 181.0 0z" fill="#4da06d"/><circle cx="836" cy="376.3" r="6.0" fill="#18202e"/>
+  <path d="M970.8 446.0h18.0M1143.2 446.0h18.0" stroke="#3480bd" stroke-width="10.5" stroke-linecap="round"/><path d="M984.2 420.6h163.5v71.0a30.4 30.4 0 0 1-30.4 30.4H1014.7a30.4 30.4 0 0 1-30.4-30.4z" fill="#3480bd"/><path d="M984.2 420.6h163.5v9.0H984.2z" fill="#296595"/><path d="M985.2 419.6a80.8 26.2 0 0 1 161.5 0z" fill="#4a97d3"/><circle cx="1066" cy="391.5" r="6.0" fill="#18202e"/>
+</svg>

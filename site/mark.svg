@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- A pot on a checked tablecloth, with a lambda for what is cooking.
-       The mark is Potluck's own: the Nix snowflake may not be altered,
-       so no part of the snowflake is in it. -->
+  <!-- A pot on a checked tablecloth. The mark is Potluck's own: the Nix
+       snowflake may not be altered, so no part of the snowflake is in it. -->
   <defs>
     <clipPath id="tile"><rect width="64" height="64" rx="14"/></clipPath>
     <pattern id="cloth" width="16" height="16" patternUnits="userSpaceOnUse">
@@ -22,7 +21,7 @@
     <path d="M14 27h36v17a9 9 0 0 1-9 9H23a9 9 0 0 1-9-9z" fill="#d9473b"/>
     <path d="M14 27h36v5H14z" fill="#b8352b"/>
     <path d="M14.5 25.500a17.500 7.500 0 0 1 35 0z" fill="#e8685c"/>
+    <path d="M20.500 37v6a4 4 0 0 0 1.500 3" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" opacity=".55"/>
     <circle cx="32" cy="18.500" r="2.600" fill="#f6c453"/>
   </g>
-  <path d="M27.500 35.500h3.200l6.300 14M32.200 41l-4.900 8.500" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
