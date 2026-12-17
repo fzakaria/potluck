@@ -42,7 +42,7 @@ function boardRow(member, most, colour, admin) {
     html(
       "span",
       { class: `bar ${kind}` },
-      html("i", { style: `width: ${most > 0 ? (seconds / most) * 100 : 0}%` }),
+      seconds > 0 ? html("i", { style: `width: ${(seconds / most) * 100}%` }) : html("span"),
       html("em", {}, `${cpuTime(seconds)} ${kind}`),
     );
   const remove = sure(member.you ? "Leave" : "Remove", async () => {
@@ -87,6 +87,9 @@ function boardRow(member, most, colour, admin) {
   );
 }
 
+/** A minute of CPU time is the least that earns a mention. */
+const AWARD_SECONDS = 60;
+
 function awards(members) {
   const first = (key) => members.reduce((a, b) => (b[key] > a[key] ? b : a));
   const lines = [
@@ -94,7 +97,7 @@ function awards(members) {
     ["eaten", (name) => `${name} had the most helpings`],
     ["standby", (name) => `${name} kept the stove warm`],
   ]
-    .filter(([key]) => first(key)[key] > 0)
+    .filter(([key]) => first(key)[key] >= AWARD_SECONDS)
     .map(([key, line]) => line(first(key).name));
   return lines.length > 0 ? `This week ${lines.join(", ")}.` : "";
 }
@@ -338,9 +341,12 @@ try {
   live(draw);
 } catch (error) {
   $("title").textContent = error.status === UNAUTHORIZED ? "Members only" : "Not here";
-  $("summary").textContent =
-    error.status === UNAUTHORIZED
-      ? "This browser is not signed in. Open the invite you were sent, or run `potluck open` on one of your machines."
-      : `${error.message}.`;
+  $("summary").textContent = `${error.message}.`;
+  if (error.status === UNAUTHORIZED) {
+    $("summary").textContent =
+      "This browser is not signed in. Open the invite you were sent, or run this on one of your machines:";
+    $("summary").after(command("potluck open"));
+    $("pots").remove();
+  }
   document.querySelectorAll("main > section:not(.table)").forEach((section) => section.remove());
 }

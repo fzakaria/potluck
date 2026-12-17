@@ -146,9 +146,12 @@ export function live(draw) {
   };
   const events = new EventSource("/api/events");
   events.onmessage = redraw;
+  // Credit grows and builds get old without anybody saying so.
+  setInterval(redraw, REFRESH_MS);
   return redraw;
 }
 const REDRAW_MS = 500;
+const REFRESH_MS = 60_000;
 
 /** A command with a button that copies it. */
 export function command(text) {
