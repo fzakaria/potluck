@@ -23,7 +23,9 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::{
     App, now,
     pool::{Change, Joiner, Listed, Pool, Totals},
-    store::{Day, Made, MemberId, Membership, Potluck, PotluckId, Role, Time},
+    store::{
+        ClientDay, DAY, Day, MachineDay, Made, MemberId, Membership, Potluck, PotluckId, Role, Time,
+    },
 };
 
 const COOKIE: &str = "potluck";
@@ -56,6 +58,7 @@ pub fn routes() -> Router<App> {
         .route("/code", post(make_code))
         .route("/sign-in", post(sign_in))
         .route("/potluck/{slug}", get(potluck))
+        .route("/potluck/{slug}/day/{day}", get(day))
         .route("/potluck/{slug}/invite", post(rotate))
         .route("/potluck/{slug}/listing", post(listing))
         .route("/potluck/{slug}/admin", post(admin))
@@ -549,6 +552,33 @@ async fn potluck(
         jobs,
         queue,
         members,
+    }))
+}
+
+#[derive(Serialize)]
+struct DayView {
+    machines: Vec<MachineDay>,
+    clients: Vec<ClientDay>,
+}
+
+/// One bar of the chart, opened.
+async fn day(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path((slug, day)): Path<(String, i64)>,
+) -> Reply<Json<DayView>> {
+    let pool = app.pool();
+    let (potluck, _) = enter(&pool, &slug, visitor.member()?)?;
+    if !(0..=now() / DAY).contains(&day) {
+        return Err(Refusal(
+            StatusCode::NOT_FOUND,
+            "there is no such day".into(),
+        ));
+    }
+
+    Ok(Json(DayView {
+        machines: pool.store.day_by_machine(potluck.id, day)?,
+        clients: pool.store.day_by_client(potluck.id, day)?,
     }))
 }
 

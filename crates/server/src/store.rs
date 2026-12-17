@@ -198,6 +198,23 @@ pub struct Day {
     pub cost: f64,
 }
 
+/// What one machine built on a day.
+#[derive(Clone, Debug, Serialize)]
+pub struct MachineDay {
+    pub name: String,
+    pub owner: String,
+    #[serde(flatten)]
+    pub made: Made,
+}
+
+/// What was built for one member on a day.
+#[derive(Clone, Debug, Serialize)]
+pub struct ClientDay {
+    pub name: String,
+    #[serde(flatten)]
+    pub made: Made,
+}
+
 /// One side of a ledger entry.
 #[derive(Clone, Copy, Debug)]
 pub enum Entry {
@@ -673,6 +690,42 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// A day's builds by the machine that did them, the most work first.
+    pub fn day_by_machine(&self, potluck: PotluckId, day: i64) -> Result<Vec<MachineDay>> {
+        // A machine can be renamed within a day, and is still one.
+        let mut query = self.db.prepare_cached(
+            "SELECT count(*), total(cpu_seconds * speed) AS cost, max(worker_name), name
+             FROM builds JOIN members ON members.id = owner
+             WHERE potluck = ?1 AND ended >= ?2 AND ended < ?3 AND cpu_seconds IS NOT NULL
+             GROUP BY worker, owner ORDER BY cost DESC, worker",
+        )?;
+        let rows = query.query_map(params![potluck, day * DAY, (day + 1) * DAY], |row| {
+            Ok(MachineDay {
+                made: made(row)?,
+                name: row.get(2)?,
+                owner: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A day's builds by the member who asked for them, the most first.
+    pub fn day_by_client(&self, potluck: PotluckId, day: i64) -> Result<Vec<ClientDay>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT count(*) AS builds, total(cpu_seconds * speed), name
+             FROM builds JOIN members ON members.id = client
+             WHERE potluck = ?1 AND ended >= ?2 AND ended < ?3 AND cpu_seconds IS NOT NULL
+             GROUP BY client ORDER BY builds DESC, client",
+        )?;
+        let rows = query.query_map(params![potluck, day * DAY, (day + 1) * DAY], |row| {
+            Ok(ClientDay {
+                made: made(row)?,
+                name: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The machines that have built a derivation.
     pub fn built_by(&self, derivation: &str) -> Result<Vec<EndpointId>> {
         let mut query = self.db.prepare_cached(
@@ -1003,5 +1056,44 @@ mod tests {
             cost: 5.0,
         };
         assert_eq!(store.days(potluck, 1, 8).unwrap(), [first]);
+    }
+
+    // A day can be opened to see which machines built, the busiest first,
+    // and whom for. Other days and jobs that were lost are not in it.
+    #[test]
+    fn a_day_tells_who_built_for_whom() {
+        let (store, potluck, ada) = club();
+        let ben = store.add_member("ben", 0).unwrap();
+        let built = |worker: &str, client, ended, cpu_seconds: Option<f64>| {
+            store
+                .db
+                .execute(
+                    "INSERT INTO builds (potluck, client, worker, worker_name, owner, speed,
+                         derivation, inputs, system, placed, ended, cpu_seconds)
+                     VALUES (?1, ?2, ?3, ?3, ?4, 0.5, '', '[]', '', 0, ?5, ?6)",
+                    params![potluck, client, worker, ada, ended, cpu_seconds],
+                )
+                .unwrap();
+        };
+        built("small", ben, DAY, Some(2.0));
+        built("big", ben, DAY + 1, Some(10.0));
+        built("big", ada, 2 * DAY - 1, Some(10.0));
+        built("big", ada, 2 * DAY, Some(99.0));
+        built("big", ada, DAY, None);
+
+        let machines = store.day_by_machine(potluck, 1).unwrap();
+        let found: Vec<_> = machines
+            .iter()
+            .map(|one| (one.name.as_str(), one.owner.as_str(), one.made.builds))
+            .collect();
+        assert_eq!(found, [("big", "ada", 2), ("small", "ada", 1)]);
+        assert_eq!(machines[0].made.cost, 10.0);
+
+        let clients = store.day_by_client(potluck, 1).unwrap();
+        let found: Vec<_> = clients
+            .iter()
+            .map(|one| (one.name.as_str(), one.made.builds))
+            .collect();
+        assert_eq!(found, [("ben", 2), ("ada", 1)]);
     }
 }

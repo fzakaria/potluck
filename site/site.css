@@ -612,6 +612,10 @@ header.brand img {
   opacity: 0.45;
 }
 
+.days .some {
+  cursor: pointer;
+}
+
 .days .picked {
   background: var(--ground);
 }
@@ -1050,6 +1054,26 @@ dialog dt {
 dialog dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+dialog dt em {
+  display: block;
+  font-style: normal;
+  font-size: 13px;
+}
+
+dialog dt b {
+  color: var(--ink);
+}
+
+/* One machine's part of a day, as a bar in its owner's colour. */
+.share i {
+  display: block;
+  height: 8px;
+  min-width: 2px;
+  margin-top: 5px;
+  border-radius: 0 4px 4px 0;
+  background: var(--who);
 }
 
 #details-actions:not(:empty) {

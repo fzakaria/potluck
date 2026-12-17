@@ -18,7 +18,7 @@ import {
   seat,
   UNAUTHORIZED,
 } from "./common.js";
-import { daysChart, span, worthShowing } from "./days.js";
+import { dayFacts, daysChart, span, worthShowing } from "./days.js";
 import { drawGraph } from "./graph.js";
 import { pick, state } from "./stove.js";
 
@@ -107,7 +107,13 @@ function awards(members) {
 }
 
 let drawnBoard = "";
-const drawDays = daysChart($("days-bars"), $("days-words"));
+let colourOf = () => undefined;
+const drawDays = daysChart($("days-bars"), $("days-words"), (day, title) =>
+  showDetails(async () => ({
+    title,
+    facts: dayFacts(await api(`${path}/day/${day}`), colourOf),
+  })),
+);
 
 // --- The window with details ------------------------------------------
 
@@ -184,11 +190,11 @@ function buildFacts(derivation, { jobs, queue, now }) {
   ].filter(Boolean);
 }
 
-/** What the window is about: gives its title and facts from fresh data. */
+/** What the window is about: asks for fresh data, and gives title and facts. */
 let shown;
 
 async function refreshDetails() {
-  const { title, facts } = shown(await api(path));
+  const { title, facts } = await shown();
   if (!facts) {
     $("details").close();
     return;
@@ -209,7 +215,8 @@ async function showDetails(about, action) {
 }
 
 const showMachine = (key, action) =>
-  showDetails(({ machines }) => {
+  showDetails(async () => {
+    const { machines } = await api(path);
     const machine = machines.find((one) => one.key === key);
     return { title: machine?.name, facts: machine && machineFacts(machine) };
   }, action);
@@ -221,7 +228,10 @@ const sendAway = (key) =>
   });
 
 const showBuild = (derivation) =>
-  showDetails((pool) => ({ title: label(derivation), facts: buildFacts(derivation, pool) }));
+  showDetails(async () => ({
+    title: label(derivation),
+    facts: buildFacts(derivation, await api(path)),
+  }));
 
 $("details-close").addEventListener("click", () => $("details").close());
 // A click beside the window is a click on the dialog itself.
@@ -235,7 +245,7 @@ setInterval(() => $("details").open && refreshDetails().catch(console.warn), DET
 async function draw() {
   const pool = await api(path);
   const colours = new Map(pool.members.map(({ name }, index) => [name, enamel(index)]));
-  const colourOf = (name) => colours.get(name);
+  colourOf = (name) => colours.get(name);
 
   document.title = `${pool.name} on Potluck`;
   $("title").textContent = pool.name;
@@ -341,6 +351,7 @@ $("days-title").replaceChildren(
     "Built per day",
     "The CPU time of everything this potluck's machines built, counted as on the reference machine.",
     "Builds that failed and builds on your own machines are in it too. Days start at midnight UTC.",
+    "Press a bar to see which machines built, and whom for.",
   ),
 );
 $("standing").replaceChildren(

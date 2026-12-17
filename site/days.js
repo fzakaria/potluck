@@ -35,8 +35,27 @@ const dateOf = (day) =>
 const amount = ({ builds, cost }) => `${count(builds, "build")}, ${cpuTime(cost)} of CPU time`;
 const dayWords = (one) => `${dateOf(one.day)}: ${one.builds === 0 ? "no builds" : amount(one)}`;
 
-/** A chart in `bars`, whose numbers are told in `words`. */
-export function daysChart(bars, words) {
+/** The window about a day: which machines built, and whom for. */
+export function dayFacts({ machines, clients }, colourOf) {
+  const most = Math.max(...machines.map(({ cost }) => cost));
+  const share = (cost) => (100 * cost) / (most || 1);
+  return [
+    ...machines.map((one) => [
+      html("span", {}, html("b", {}, one.name), html("em", {}, `${one.owner}'s`)),
+      html(
+        "div",
+        { class: "share", style: `--who: ${colourOf(one.owner) ?? "var(--muted)"}` },
+        `${count(one.builds, "build")}, ${cpuTime(one.cost)}`,
+        html("i", { style: `width: ${share(one.cost)}%` }),
+      ),
+    ]),
+    ["Asked for by", clients.map(({ name, builds }) => `${name} ${builds}`).join(", ")],
+  ];
+}
+
+/** A chart in `bars`, whose numbers are told in `words`. A day with builds
+ * is opened by a press. */
+export function daysChart(bars, words, open) {
   let days = [];
   let picked = null;
 
@@ -56,6 +75,13 @@ export function daysChart(bars, words) {
     tell();
   };
 
+  const openPicked = () => {
+    const one = days.find(({ day }) => day === picked);
+    if (one?.builds > 0) {
+      open(one.day, dateOf(one.day));
+    }
+  };
+
   // The whole height above a day counts, as a small bar is hard to hit.
   const point = ({ target }) => {
     const bar = target.closest("[data-day]");
@@ -65,6 +91,9 @@ export function daysChart(bars, words) {
   };
   bars.addEventListener("pointerover", point);
   bars.addEventListener("pointerdown", point);
+  // The bars may be drawn again during a press, so what was picked counts,
+  // and not what was hit.
+  bars.addEventListener("click", openPicked);
   bars.addEventListener("pointerleave", ({ pointerType }) => {
     // A finger leaves when it is lifted, and its day is still to be read.
     if (pointerType === "mouse") {
@@ -75,6 +104,10 @@ export function daysChart(bars, words) {
   // With the keyboard, the arrows go from day to day.
   const STEPS = { ArrowLeft: -1, ArrowRight: 1 };
   bars.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      openPicked();
+      return;
+    }
     const step = STEPS[event.key];
     if (!step) {
       return;
@@ -92,7 +125,7 @@ export function daysChart(bars, words) {
       ...days.map((one) =>
         html(
           "li",
-          { "data-day": one.day, "aria-label": dayWords(one) },
+          { "data-day": one.day, "aria-label": dayWords(one), class: one.builds > 0 && "some" },
           one.builds > 0 && html("i", { style: `height: ${(100 * one.cost) / (most || 1)}%` }),
         ),
       ),
