@@ -94,6 +94,15 @@ pub struct Listed {
     pub week: store::Made,
 }
 
+/// How many potlucks there are. These are counts and nothing else: a sum
+/// of cores would tell the size of one that is not on the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Totals {
+    pub potlucks: u32,
+    /// Those that built something in the last seven days.
+    pub active: u32,
+}
+
 /// How far back `Listed::week` goes.
 const LISTED_DAYS: i64 = 7;
 
@@ -595,6 +604,13 @@ impl Pool {
         let cores = |listed: &Listed| listed.machines.iter().sum::<f64>();
         result.sort_by(|a, b| cores(b).total_cmp(&cores(a)));
         Ok(result)
+    }
+
+    pub fn totals(&self, now: Time) -> Result<Totals> {
+        Ok(Totals {
+            potlucks: self.store.count_potlucks()?,
+            active: self.store.count_active(now - LISTED_DAYS * store::DAY)?,
+        })
     }
 
     pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {
@@ -1385,5 +1401,33 @@ mod tests {
         pool.join(&two.invite, Joiner::Known(ada), 0).unwrap();
         assert_eq!(pool.store.neighbours(ada).unwrap(), [ada, ben]);
         assert_eq!(pool.store.neighbours(cat).unwrap(), [cat]);
+    }
+
+    // Everybody is counted, also who is not on the public list. Active is
+    // who had something built lately: one build counts for a week, and
+    // a potluck without builds never does.
+    #[test]
+    fn every_potluck_is_counted() {
+        const WEEK: Time = 7 * store::DAY;
+
+        let mut club = Club::new();
+        club.pool
+            .create("Other", Joiner::New("cat"), Listing::Hidden, 0)
+            .unwrap();
+        let totals = |pool: &Pool, now| pool.totals(now).unwrap();
+        assert_eq!(
+            totals(&club.pool, 0),
+            Totals {
+                potlucks: 2,
+                active: 0
+            }
+        );
+
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "hello", 1).job;
+        club.pool.started(key(ADA), job, 1).unwrap();
+        club.pool.ended(key(ADA), job, 1.0, 2).unwrap();
+        assert_eq!(totals(&club.pool, 3).active, 1);
+        assert_eq!(totals(&club.pool, 3 + WEEK).active, 0);
     }
 }

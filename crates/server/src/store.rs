@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS builds (
 CREATE INDEX IF NOT EXISTS machines_by_member ON machines (member);
 CREATE INDEX IF NOT EXISTS builds_by_derivation ON builds (derivation);
 CREATE INDEX IF NOT EXISTS builds_by_potluck ON builds (potluck, id);
+CREATE INDEX IF NOT EXISTS builds_by_end ON builds (ended);
 CREATE INDEX IF NOT EXISTS builds_under_way ON builds (potluck) WHERE ended IS NULL;
 
 -- What the leaderboard adds up, one row for a member's day.
@@ -377,6 +378,20 @@ impl Store {
             .prepare_cached("SELECT id, slug, name, invite, listed FROM potlucks WHERE listed")?;
         let rows = query.query_map([], potluck)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn count_potlucks(&self) -> Result<u32> {
+        Ok(self.one("SELECT count(*) FROM potlucks", [], |row| row.get(0))?)
+    }
+
+    /// The potlucks with a build that ended after a moment.
+    pub fn count_active(&self, since: Time) -> Result<u32> {
+        Ok(self.one(
+            "SELECT count(DISTINCT potluck) FROM builds
+             WHERE ended > ?1 AND cpu_seconds IS NOT NULL",
+            [since],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {

@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
         listed = public.wait_until_succeeds(f"curl -sf {SERVER}/api/listed | grep Sunday", timeout=60)
         for secret in ["alice", "bob", "join", invite.split("/")[-1]]:
             assert secret not in listed, listed
-        public.succeed(f"echo '{listed.strip()}' | jq -e '.[0].members == 2 and .[0].machines == [1]'")
+        public.succeed(f"echo '{listed.strip()}' | jq -e '.listed[0].members == 2 and .listed[0].machines == [1] and .totals.potlucks == 1'")
 
     with subtest("a question asked without the service leaves the worker online"):
         bob.succeed("potluck --socket /tmp/none status | grep 'lends 1 CPUs'")

@@ -515,6 +515,10 @@ header.brand img {
   padding: 0;
 }
 
+#totals:not(:empty) {
+  margin-top: 10px;
+}
+
 .largest li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 96px;

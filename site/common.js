@@ -120,6 +120,7 @@ export function listingBox(attributes) {
       "Anybody can see the potluck's name, how many members it has, how many cores each machine online has, what systems they build for, and how many builds they did this week in how much CPU time.",
       "Nobody else sees people, machine names, builds or the invite.",
       "With only one or two of you, it does show when your machines are on.",
+      "A potluck that is not in the list is only counted.",
     ),
   );
 }
@@ -192,6 +193,8 @@ export function cpuTime(seconds) {
 }
 
 export const credit = (seconds) => `${seconds > 0 ? "+" : ""}${cpuTime(seconds)}`;
+
+export const count = (number, thing) => `${number} ${thing}${number === 1 ? "" : "s"}`;
 
 export function ago(seconds) {
   const units = [

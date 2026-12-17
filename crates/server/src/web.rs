@@ -22,7 +22,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     App, now,
-    pool::{Change, Joiner, Listed, Pool},
+    pool::{Change, Joiner, Listed, Pool, Totals},
     store::{Made, MemberId, Membership, Potluck, PotluckId, Role, Time},
 };
 
@@ -590,25 +590,37 @@ async fn rotate(
     Ok(Json(()))
 }
 
+/// What the front page says about everybody.
+#[derive(Clone, Serialize)]
+struct Everybody {
+    totals: Totals,
+    listed: Vec<Listed>,
+}
+
 /// The public list, as it was made for a visitor a moment ago.
 #[derive(Default)]
-pub struct KeptList(Option<(Time, Vec<Listed>)>);
+pub struct KeptList(Option<(Time, Everybody)>);
 
 /// For anybody, signed in or not. Every visitor of the front page asks,
 /// and the answer goes through all that is listed.
-async fn listed(State(app): State<App>) -> Reply<Json<Vec<Listed>>> {
+async fn listed(State(app): State<App>) -> Reply<Json<Everybody>> {
     let now = now();
     let mut kept = app.listed();
-    if let Some((made, listed)) = &kept.0
+    if let Some((made, everybody)) = &kept.0
         && now - made < LISTED_LASTS
     {
-        return Ok(Json(listed.clone()));
+        return Ok(Json(everybody.clone()));
     }
 
-    let mut listed = app.pool().listed(now)?;
+    let pool = app.pool();
+    let mut listed = pool.listed(now)?;
     listed.truncate(LISTED_SHOWN);
-    kept.0 = Some((now, listed.clone()));
-    Ok(Json(listed))
+    let everybody = Everybody {
+        totals: pool.totals(now)?,
+        listed,
+    };
+    kept.0 = Some((now, everybody.clone()));
+    Ok(Json(everybody))
 }
 
 #[derive(Deserialize)]

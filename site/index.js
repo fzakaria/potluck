@@ -1,6 +1,7 @@
 import {
   $,
   api,
+  count,
   cpuTime,
   enamel,
   html,
@@ -52,10 +53,11 @@ onSubmit($("join"), async ({ invite }) => {
 /** How many of a potluck's pots fit in its row. */
 const POTS_SHOWN = 6;
 
+/** With fewer potlucks than this, nobody needs a count. */
+const WORTH_COUNTING = 5;
+
 /** CPU time below this many seconds is left out. */
 const WORTH_SAYING = 60;
-
-const count = (number, thing) => `${number} ${thing}${number === 1 ? "" : "s"}`;
 
 function listedRow({ name, members, machines, systems, week }, index) {
   const cores = Math.round(machines.reduce((sum, cpus) => sum + cpus, 0));
@@ -80,9 +82,13 @@ function listedRow({ name, members, machines, systems, week }, index) {
 }
 
 api("listed")
-  .then((potlucks) => {
-    $("largest").hidden = potlucks.length === 0;
-    $("listed").append(...potlucks.map(listedRow));
+  .then(({ totals, listed }) => {
+    $("largest").hidden = listed.length === 0;
+    $("listed").append(...listed.map(listedRow));
+    if (totals.potlucks >= WORTH_COUNTING) {
+      $("totals").textContent =
+        `${totals.potlucks} potlucks so far. ${totals.active} of them built something this week.`;
+    }
   })
   .catch(console.warn);
 
