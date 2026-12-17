@@ -36,9 +36,6 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// second of one CPU.
 const MEASURE_INTERVAL: Duration = Duration::from_secs(600);
 
-/// The code a connection is closed with. The reason travels as text.
-const CLOSE_CODE: u32 = 0;
-
 /// A build that wants many cores gets this many, unless told otherwise.
 const CORES_PER_SLOT: u32 = 4;
 
@@ -220,7 +217,7 @@ impl Worker {
         let job = tunnel::read_job(&mut recv).await?;
         let client = connection.remote_id();
         if !self.is_expected(job, client).await {
-            connection.close(CLOSE_CODE.into(), b"nobody told me of you");
+            connection.close(tunnel::CLOSE_CODE.into(), b"nobody told me of you");
             anyhow::bail!("refused {client}, who asked for job {job}");
         }
 

@@ -19,8 +19,10 @@ use tokio::{
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a kept connection has to show that it still works. A slow
-/// one is replaced for new builds, and those under way on it go on.
+/// The code a connection is closed with. The reason travels as text.
+pub const CLOSE_CODE: u32 = 0;
+
+/// How long a kept connection has to show that it still works.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 const ANSWER_POLL: Duration = Duration::from_millis(5);
 
@@ -78,6 +80,9 @@ impl Dialer {
             .get(&placement.worker)?
             .clone();
         if !answers(&connection).await {
+            // Until it is closed, iroh sends everything for this worker,
+            // a new connection included, to where the worker was before.
+            connection.close(CLOSE_CODE.into(), b"you do not answer");
             return None;
         }
         connection.open_bi().await.ok()
@@ -106,19 +111,21 @@ impl Dialer {
 
 /// Whether the far side is still there. A worker that was restarted says
 /// no goodbye, and QUIC takes half a minute to notice. The datagram is for
-/// nobody, but QUIC acknowledges every one that arrives.
+/// nobody, but QUIC acknowledges every one that arrives. Anything else that
+/// comes is as good: a build under way there may keep the line busy.
 async fn answers(connection: &Connection) -> bool {
-    let before = connection.stats().frame_rx.acks;
+    let heard = || connection.stats().udp_rx.datagrams;
+    let before = heard();
     if connection.send_datagram(vec![0].into()).is_err() {
         return false;
     }
 
-    let acknowledged = async {
-        while connection.stats().frame_rx.acks == before {
+    let answered = async {
+        while heard() == before {
             time::sleep(ANSWER_POLL).await;
         }
     };
-    time::timeout(ANSWER_TIMEOUT, acknowledged).await.is_ok()
+    time::timeout(ANSWER_TIMEOUT, answered).await.is_ok()
 }
 
 /// Say which way the bytes go, once hole punching has had its time.
@@ -159,4 +166,37 @@ pub async fn read_job(recv: &mut RecvStream) -> Result<JobId> {
     let mut header = [0; potluck_protocol::JOB_HEADER];
     recv.read_exact(&mut header).await?;
     Ok(JobId::from_be_bytes(header))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A kept connection that works has to be recognised as one, or every
+    // build waits for nothing and then connects again. Two endpoints on
+    // this machine stand in for a client and a worker.
+    #[tokio::test]
+    async fn a_live_connection_answers_at_once() {
+        const SOON: Duration = Duration::from_millis(500);
+
+        let bind = || {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()])
+                .bind()
+        };
+        let (client, worker) = (bind().await.unwrap(), bind().await.unwrap());
+        let address = worker.addr();
+        let serve = tokio::spawn(async move {
+            let connection = worker.accept().await.unwrap().await.unwrap();
+            connection.closed().await;
+        });
+
+        let connection = client.connect(address, ALPN).await.unwrap();
+        for _ in 0..3 {
+            let answer = time::timeout(SOON, answers(&connection)).await;
+            assert_eq!(answer, Ok(true));
+        }
+        serve.abort();
+    }
 }

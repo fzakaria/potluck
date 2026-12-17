@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
+    signal::unix::{SignalKind, signal},
     sync::mpsc,
     time,
 };
@@ -34,6 +35,9 @@ const SOCKET_MODE: u32 = 0o660;
 
 /// How often to look whether the machine has joined a potluck.
 const JOIN_POLL: Duration = Duration::from_secs(1);
+
+/// How long the goodbye to other machines may take.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the hook and the command line send, as one line of JSON.
 #[derive(Serialize, Deserialize)]
@@ -109,13 +113,22 @@ pub async fn run(state: &State, options: Options) -> Result<()> {
 
     let daemon = Daemon {
         coordinator,
-        dialer: Dialer::new(endpoint),
+        dialer: Dialer::new(endpoint.clone()),
         placements: Arc::default(),
     };
     let listener = listen(&options.socket, options.group.as_deref())?;
     eprintln!("listening on {}", options.socket.display());
+    let mut stop = signal(SignalKind::terminate())?;
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = tokio::select! {
+            accepted = listener.accept() => accepted?,
+            _ = stop.recv() => {
+                // Without a goodbye the others wait for a machine that is
+                // gone, or that has started again as another.
+                let _ = time::timeout(GOODBYE_TIMEOUT, endpoint.close()).await;
+                return Ok(());
+            }
+        };
         let daemon = daemon.clone();
         tokio::spawn(async move {
             if let Err(error) = daemon.serve(stream).await {
