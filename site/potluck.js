@@ -69,6 +69,7 @@ function boardRow(member, most, colour, admin) {
       { class: "who" },
       html("b", {}, member.name),
       member.admin && html("em", {}, "admin"),
+      html("em", {}, member.machines.join(", ") || "no machine yet"),
     ),
     html(
       "span",

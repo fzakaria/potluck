@@ -448,6 +448,8 @@ struct MemberView {
     name: String,
     admin: bool,
     you: bool,
+    /// The names of all of the member's machines, online or not.
+    machines: Vec<String>,
     credit: f64,
     brought: f64,
     eaten: f64,
@@ -468,7 +470,9 @@ async fn potluck(
     let mut all_machines = Vec::new();
     for one in pool.store.memberships(potluck.id, now)? {
         let tally = pool.store.tally(potluck.id, one.member, BOARD_DAYS, now)?;
+        let mut names = Vec::new();
         for mut view in machines(&pool, one.member, member)? {
+            names.push(view.name.clone());
             // A machine is at the table while it takes builds.
             let key: EndpointId = view.key.parse().context("a key")?;
             let machine = pool.store.machine(key)?.context("a machine")?;
@@ -483,6 +487,7 @@ async fn potluck(
             name: one.name,
             admin: one.role == Role::Admin,
             you: one.member == member,
+            machines: names,
             credit: one.credit,
             brought: tally.brought,
             eaten: tally.eaten,
