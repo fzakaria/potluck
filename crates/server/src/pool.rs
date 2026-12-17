@@ -409,7 +409,7 @@ impl Pool {
             // A machine in two potlucks is one machine, not two.
             let potlucks = self.store.potlucks_of_machine(&machine)?;
             let earned = credit::standby(
-                offer.cpus,
+                offer.capacity(),
                 offer.speed,
                 free_slots(&taken, *key, offer),
                 offer.slots,
@@ -991,6 +991,7 @@ mod tests {
             features: BTreeSet::new(),
             slots,
             cpus: 4.0,
+            cores: None,
             memory_mib: 1024,
             speed: 2.0,
             relay: None,
@@ -1429,5 +1430,26 @@ mod tests {
         club.pool.ended(key(ADA), job, 1.0, 2).unwrap();
         assert_eq!(totals(&club.pool, 3).active, 1);
         assert_eq!(totals(&club.pool, 3 + WEEK).active, 0);
+    }
+
+    // A machine that is ready is paid for its cores, and not for two
+    // threads on each. Whoever lends less than the cores is paid for that,
+    // and an older worker, which does not tell its cores, for its CPUs.
+    #[test]
+    fn readiness_is_paid_by_the_core() {
+        let earned = |cpus, cores| {
+            let mut club = Club::new();
+            let offer = Offer {
+                cpus,
+                cores,
+                ..offer(1, &[])
+            };
+            club.pool.offer(key(ADA), offer, 0).unwrap();
+            club.pool.tick(10, 10.0).unwrap();
+            club.credit(ADA, 10)
+        };
+
+        assert_eq!(earned(8.0, Some(4)), earned(4.0, None));
+        assert_eq!(earned(2.0, Some(4)), earned(2.0, None));
     }
 }

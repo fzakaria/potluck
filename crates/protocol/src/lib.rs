@@ -197,6 +197,10 @@ pub struct Offer {
     /// How many builds at once.
     pub slots: u32,
     pub cpus: f64,
+    /// The machine's real cores, however many threads each of them has. An
+    /// older worker does not say.
+    #[serde(default)]
+    pub cores: Option<u32>,
     pub memory_mib: u64,
     /// CPU-seconds of the reference machine in one of this worker's.
     pub speed: f64,
@@ -205,6 +209,17 @@ pub struct Offer {
     /// learns from this which slots are taken.
     #[serde(default)]
     pub running: Vec<JobId>,
+}
+
+impl Offer {
+    /// How many CPUs' worth of work the machine is ready for. A second
+    /// thread on a core adds little, so a core counts once.
+    pub fn capacity(&self) -> f64 {
+        match self.cores {
+            Some(cores) => self.cpus.min(f64::from(cores)),
+            None => self.cpus,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

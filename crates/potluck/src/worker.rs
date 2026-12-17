@@ -3,8 +3,9 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    io,
+    fs, io,
     os::unix::process::CommandExt,
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
@@ -41,6 +42,11 @@ const CORES_PER_SLOT: u32 = 4;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Where the kernel describes its CPUs, and where, for each one, it lists
+/// the threads of the same core.
+const CPUS: &str = "/sys/devices/system/cpu";
+const SIBLINGS: &str = "topology/thread_siblings_list";
+
 /// How much of the machine to lend.
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -75,6 +81,7 @@ pub fn offer(limits: Limits) -> Result<Offer> {
             .slots
             .unwrap_or_else(|| (cpus / CORES_PER_SLOT).max(1)),
         cpus: f64::from(cpus),
+        cores: count_cores(Path::new(CPUS)),
         memory_mib: limits.memory.unwrap_or(memory).min(memory),
         speed: speed::measure(),
         relay: None,
@@ -94,6 +101,19 @@ fn setting(name: &str) -> Result<String> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+/// The real cores among the kernel's CPUs, which are threads where a core
+/// runs two. None if the kernel does not say.
+fn count_cores(cpus: &Path) -> Option<u32> {
+    // The threads of a core all have the same list, so there are as many
+    // different lists as there are cores.
+    let cores: BTreeSet<String> = fs::read_dir(cpus)
+        .ok()?
+        .flatten()
+        .filter_map(|cpu| fs::read_to_string(cpu.path().join(SIBLINGS)).ok())
+        .collect();
+    (!cores.is_empty()).then_some(cores.len() as u32)
 }
 
 fn memory_mib() -> Result<u64> {
@@ -359,5 +379,30 @@ mod tests {
             .spawn()
             .unwrap();
         assert!(wait(child.id() as libc::pid_t).unwrap() > 0.01);
+    }
+
+    // Two threads of one core name each other in the kernel's files, and
+    // count once. The files here are made up: two cores with two threads
+    // each, one core with a single thread, and an entry that is no CPU.
+    #[test]
+    fn threads_of_a_core_count_once() {
+        let dir = std::env::temp_dir().join(format!("potluck-cores-{}", std::process::id()));
+        for (cpu, siblings) in [
+            ("0", "0,3"),
+            ("1", "1,4"),
+            ("2", "2"),
+            ("3", "0,3"),
+            ("4", "1,4"),
+        ] {
+            let topology = dir.join(format!("cpu{cpu}/topology"));
+            fs::create_dir_all(&topology).unwrap();
+            fs::write(topology.join("thread_siblings_list"), siblings).unwrap();
+        }
+        fs::create_dir_all(dir.join("cpufreq")).unwrap();
+
+        let cores = count_cores(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(cores, Some(3));
+        assert_eq!(count_cores(&dir), None, "nothing to read");
     }
 }

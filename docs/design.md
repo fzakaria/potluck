@@ -58,8 +58,9 @@ only look slower than it is. Without that factor an old machine would earn more 
   Nix reports it as failed and does not try again by itself.
 
 Being ready earns too: a tenth of what the free CPUs would earn by
-building, at that machine's speed. A server with 256 threads that
-nobody uses therefore earns far more than an idle laptop. The weekly
+building, at that machine's speed. Cores count here and threads do not,
+since a second thread on a core adds little. A server with 128 cores
+that nobody uses still earns far more than an idle laptop. The weekly
 halving limits both.
 
 The worker reports its own numbers. Under the trust model that is

@@ -211,6 +211,7 @@ async fn join(cli: &Arc<Cli>, times: &Arc<Times>, invite: &str, name: String) ->
         features: Default::default(),
         slots: cli.slots,
         cpus: f64::from(cli.slots) * 4.0,
+        cores: None,
         memory_mib: 16 * 1024,
         speed: 1.0,
         relay: None,
