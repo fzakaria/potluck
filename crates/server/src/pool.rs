@@ -575,11 +575,31 @@ impl Pool {
             .potluck_by_invite(invite)?
             .context("no potluck has that invite. An admin may have changed it")?;
 
+        if let Joiner::New(name) = who {
+            self.ensure_free(&tidy(name)?, potluck.id)?;
+        }
         let member = self.member(who, now)?;
         self.store
             .add_membership(potluck.id, member, Role::Member, now)?;
         self.change();
         Ok((member, potluck))
+    }
+
+    /// Two people of one name could not be told apart, and the second is
+    /// most often the first one again, with another machine.
+    fn ensure_free(&self, name: &str, potluck: PotluckId) -> Result<()> {
+        let members = self.store.memberships(potluck, 0)?;
+        let taken = members
+            .iter()
+            .find(|one| one.name.to_lowercase() == name.to_lowercase());
+        if let Some(taken) = taken {
+            bail!(
+                "there is a {} in this potluck already. If that is you, press \"Add a machine\" \
+                 on the potluck's page and use the link it shows. If not, pick another name",
+                taken.name
+            );
+        }
+        Ok(())
     }
 
     fn member(&self, who: Joiner, now: Time) -> Result<MemberId> {
@@ -1230,5 +1250,21 @@ mod tests {
         let week = |now| club.pool.listed(now).unwrap()[0].week.builds;
         assert_eq!(week(2), 1);
         assert_eq!(week(30 * store::DAY), 0);
+    }
+
+    // Somebody who joined in a browser and then joins again from a machine
+    // would be two people. A name that is taken is refused, however it is
+    // written, and the refusal leaves nobody behind.
+    #[test]
+    fn a_name_is_taken_once_in_a_potluck() {
+        let mut pool = Pool::new(Store::in_memory(), 0).unwrap();
+        let (_, club) = pool
+            .create("Club", Joiner::New("Ada"), Listing::Hidden, 0)
+            .unwrap();
+
+        let twice = pool.join(&club.invite, Joiner::New(" ada "), 0);
+        assert!(format!("{:#}", twice.unwrap_err()).contains("Ada"));
+        assert_eq!(pool.store.memberships(club.id, 0).unwrap().len(), 1);
+        pool.join(&club.invite, Joiner::New("Bea"), 0).unwrap();
     }
 }
