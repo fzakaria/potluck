@@ -106,6 +106,38 @@ function awards(members) {
   return lines.length > 0 ? `This week ${lines.join(", ")}.` : "";
 }
 
+/** Who can let people in, and what the invite does then. */
+const DOORS = {
+  members: {
+    label: "Any member",
+    says: "Whoever opens this link asks to join, and any of you can let them in.",
+  },
+  admins: {
+    label: "Admins only",
+    says: "Whoever opens this link asks to join, and an admin lets them in.",
+  },
+  anyone: {
+    label: "Anyone with the link",
+    says: "Whoever opens this link is in at once.",
+  },
+};
+
+function knockRow({ member, name, since }, now) {
+  const answer = (what) => () => api(`${path}/${what}`, { member });
+  const letIn = html(
+    "button",
+    { type: "button", class: "button", click: answer("let-in") },
+    "Let in",
+  );
+  return html(
+    "li",
+    {},
+    html("div", {}, html("b", {}, name), html("span", {}, `asked ${ago(now - since)}`)),
+    html("div", { class: "actions" }, letIn, sure("Turn away", answer("turn-away"))),
+  );
+}
+
+let drawnKnocks = "";
 let drawnBoard = "";
 let colourOf = () => undefined;
 const drawDays = daysChart($("days-bars"), $("days-words"), (day, title) =>
@@ -243,7 +275,24 @@ $("details").addEventListener("click", ({ target }) => {
 setInterval(() => $("details").open && refreshDetails().catch(console.warn), DETAILS_MS);
 
 async function draw() {
-  const pool = await api(path);
+  const main = document.querySelector("main");
+  const pool = await api(path).catch((error) => {
+    // Whoever was turned away is told so by the page as it loads.
+    if (main.classList.contains("outside")) {
+      location.reload();
+    }
+    throw error;
+  });
+  main.classList.toggle("outside", Boolean(pool.waiting));
+  if (pool.waiting) {
+    document.title = `${pool.name} on Potluck`;
+    $("title").textContent = pool.name;
+    $("where").replaceChildren(html("a", { href: "/me" }, pool.you));
+    $("summary").textContent =
+      `Waiting for somebody to let you in, ${pool.you}. Tell whoever sent you the link. This page changes by itself.`;
+    return;
+  }
+
   const colours = new Map(pool.members.map(({ name }, index) => [name, enamel(index)]));
   colourOf = (name) => colours.get(name);
 
@@ -272,6 +321,19 @@ async function draw() {
       }),
     ),
   );
+
+  // The door. Drawn again only when somebody came or went, as the button
+  // that asks once more has to stay.
+  const knocks = JSON.stringify([pool.opens, pool.knocks]);
+  if (knocks !== drawnKnocks) {
+    drawnKnocks = knocks;
+    $("knocks").hidden = pool.knocks.length === 0;
+    $("knocks").classList.toggle("shut", !pool.opens);
+    $("knocks-note").textContent = pool.opens
+      ? "They chose these names themselves, so ask the person before you let them in. Once in, they can run code as root on your machines."
+      : "An admin has to let them in.";
+    $("knocks-list").replaceChildren(...pool.knocks.map((one) => knockRow(one, pool.now)));
+  }
 
   // The graph.
   const nodes = pick(pool);
@@ -334,6 +396,10 @@ async function draw() {
     $("invite").dataset.link = invite;
     $("invite").replaceChildren(command(invite));
   }
+  $("invite-note").textContent = DOORS[pool.door].says;
+  $("door").hidden = !pool.admin;
+  $("door").querySelector(`[value=${pool.door}]`).checked = true;
+  $("door-danger").hidden = pool.door !== "anyone";
   $("rotate-row").hidden = !pool.admin;
   $("listing").hidden = !pool.admin;
   $("listing").querySelector("input").checked = pool.listing === "listed";
@@ -365,6 +431,21 @@ $("standing").replaceChildren(
 $("board-head").append(
   ...["Member", ...PARTS.map(([label]) => label), "Credit", ""].map((label) =>
     html("th", { scope: "col" }, label),
+  ),
+);
+$("door").append(
+  ...Object.entries(DOORS).map(([door, { label }]) =>
+    html(
+      "label",
+      {},
+      html("input", {
+        type: "radio",
+        name: "door",
+        value: door,
+        change: () => api(`${path}/door`, { door }),
+      }),
+      label,
+    ),
   ),
 );
 $("listing").append(

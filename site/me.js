@@ -77,6 +77,9 @@ async function draw() {
       : [html("li", { class: "small" }, "None yet. Make a code below and use it on a machine.")]),
   );
 
+  $("waiting").textContent =
+    me.waiting.length > 0 ? `Waiting to be let in: ${me.waiting.join(", ")}.` : "";
+
   const cells = (tag, ...values) => html("tr", {}, ...values.map((value) => html(tag, {}, value)));
   $("potlucks").replaceChildren(
     cells("th", "Potluck", "Built for others", "Ready", "Others built", "Credit"),

@@ -39,6 +39,12 @@
         <ul class="pots" id="pots" aria-label="The machines in this potluck"></ul>
       </section>
 
+      <section class="panel" id="knocks" hidden>
+        <h2>At the door</h2>
+        <p class="small" id="knocks-note"></p>
+        <ul class="rows" id="knocks-list"></ul>
+      </section>
+
       <section class="pair">
         <div class="panel">
           <h2 id="stove">On the stove</h2>
@@ -94,8 +100,15 @@
 
       <section class="panel">
         <h2>Invite somebody</h2>
-        <p class="small">Anybody with this link can join, and can build on your machines.</p>
+        <p class="small" id="invite-note"></p>
         <div id="invite"></div>
+        <fieldset id="door" hidden>
+          <legend>Who can let people in</legend>
+        </fieldset>
+        <p class="danger" id="door-danger" hidden>
+          <strong>Anyone who gets this link can run code as root on your machines.</strong>
+          Nobody has to let them in.
+        </p>
         <p id="rotate-row" hidden>
           <button type="button" class="quiet" id="rotate">Change the link</button>
           <span class="small">The old link stops working. Members stay in.</span>

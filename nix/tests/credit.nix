@@ -58,13 +58,14 @@ pkgs.testers.runNixOSTest {
 
     out = dora.succeed(f"potluck create Club --as dora --server {SERVER}")
     invite = out.strip().splitlines()[-1].split(": ")[1]
+    code = dora.succeed("potluck open").strip().split("/")[-1]
+    public.succeed(f"{CURL} {SERVER}/api/sign-in -d '{{\"code\": \"{code}\"}}'")
+    public.succeed(f"{CURL} {SERVER}/api/potluck/club/door -d '{{\"door\": \"anyone\"}}'")
     bea.succeed(f"potluck join {invite} --as bea")
     carl.succeed(f"potluck join {invite} --as carl")
     dora.wait_until_succeeds("potluck status | grep 'lends'")
     for machine in [bea, carl]:
         machine.wait_until_succeeds("potluck status | grep online")
-    code = dora.succeed("potluck open").strip().split("/")[-1]
-    public.succeed(f"{CURL} {SERVER}/api/sign-in -d '{{\"code\": \"{code}\"}}'")
 
     with subtest("an idle machine earns by being there"):
         public.wait_until_succeeds(f"{CURL} {SERVER}/api/potluck/club | jq -e '.members[] | select(.name == \"dora\").standby > 0'", timeout=60)

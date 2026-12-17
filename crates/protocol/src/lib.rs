@@ -136,10 +136,12 @@ pub enum Question {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Answer {
     Done,
-    /// The member is in, under these names.
+    /// The member has these names, and is in or waits to be let in.
     Joined {
         potluck: String,
         member: String,
+        #[serde(default)]
+        standing: Standing,
     },
     Code {
         code: String,
@@ -229,11 +231,24 @@ pub enum Outcome {
     Failed,
 }
 
+/// Whether somebody who opened an invite is a member yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Standing {
+    /// What an older coordinator means, which lets everybody in.
+    #[default]
+    In,
+    Waiting,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Status {
     pub member: String,
     pub machines: Vec<MachineStatus>,
     pub potlucks: Vec<PotluckStatus>,
+    /// The names of those that have not let the member in yet.
+    #[serde(default)]
+    pub waiting: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

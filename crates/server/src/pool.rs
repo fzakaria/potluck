@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use anyhow::{Context, Result, bail, ensure};
 use potluck_protocol::{
     Answer, Build, EndpointId, Invite, JobId, Listing, MachineStatus, Offer, Placement,
-    PotluckStatus, Question, Status, ToMachine, Visit,
+    PotluckStatus, Question, Standing, Status, ToMachine, Visit,
 };
 use rand::Rng;
 use serde::Serialize;
@@ -16,7 +16,7 @@ use tokio::sync::{broadcast, mpsc::UnboundedSender};
 use crate::{
     credit,
     schedule::{self, Verdict, Want, Worker},
-    store::{self, Entry, Job, MemberId, Potluck, PotluckId, Role, Store, Time},
+    store::{self, Door, Entry, Job, MemberId, Potluck, PotluckId, Role, Store, Time},
 };
 
 /// nix-daemon asks about a waiting build every five seconds. Whoever has
@@ -480,12 +480,16 @@ impl Pool {
         let member = known.as_ref().map(|machine| machine.member);
 
         // What a machine can ask before it is anybody's.
-        let (member, potluck) = match &question {
+        let (member, potluck, standing) = match &question {
             Question::Create {
                 potluck,
                 member: as_name,
                 listing,
-            } => self.create(potluck, joiner(member, as_name)?, *listing, now)?,
+            } => {
+                let who = joiner(member, as_name)?;
+                let (member, potluck) = self.create(potluck, who, *listing, now)?;
+                (member, potluck, Standing::In)
+            }
             Question::Join {
                 invite,
                 member: as_name,
@@ -498,6 +502,7 @@ impl Pool {
                 return Ok(Answer::Joined {
                     potluck: String::new(),
                     member: self.store.member_name(member)?,
+                    standing: Standing::In,
                 });
             }
             _ => {
@@ -515,6 +520,7 @@ impl Pool {
         Ok(Answer::Joined {
             potluck: potluck.slug,
             member: self.store.member_name(member)?,
+            standing,
         })
     }
 
@@ -575,7 +581,9 @@ impl Pool {
             });
         }
 
+        let waiting = self.store.knocked_at(member)?;
         Ok(Status {
+            waiting: waiting.into_iter().map(|potluck| potluck.name).collect(),
             member: self.store.member_name(member)?,
             machines,
             potlucks,
@@ -666,7 +674,14 @@ impl Pool {
         Ok((member, potluck))
     }
 
-    pub fn join(&mut self, invite: &str, who: Joiner, now: Time) -> Result<(MemberId, Potluck)> {
+    /// Somebody opened an invite. Unless the link is enough there, they
+    /// wait until somebody lets them in.
+    pub fn join(
+        &mut self,
+        invite: &str,
+        who: Joiner,
+        now: Time,
+    ) -> Result<(MemberId, Potluck, Standing)> {
         let potluck = self
             .store
             .potluck_by_invite(invite)?
@@ -676,23 +691,73 @@ impl Pool {
             self.ensure_free(&tidy(name)?, potluck.id)?;
         }
         let member = self.member(who, now)?;
+        let inside = self.store.membership(potluck.id, member, now)?.is_some();
+        if !inside && potluck.door != Door::Anyone {
+            self.store.add_knock(potluck.id, member, now)?;
+            self.change_in(potluck.id);
+            return Ok((member, potluck, Standing::Waiting));
+        }
+
+        self.seat(potluck.id, member, now)?;
+        Ok((member, potluck, Standing::In))
+    }
+
+    /// Make somebody a member, who may have waited for that.
+    fn seat(&self, potluck: PotluckId, member: MemberId, now: Time) -> Result<()> {
+        self.store.remove_knock(potluck, member)?;
         self.store
-            .add_membership(potluck.id, member, Role::Member, now)?;
-        self.change_for(member)?;
-        Ok((member, potluck))
+            .add_membership(potluck, member, Role::Member, now)?;
+        self.change_for(member)
+    }
+
+    pub fn let_in(&mut self, potluck: PotluckId, member: MemberId, now: Time) -> Result<()> {
+        self.ensure_waiting(potluck, member)?;
+        self.seat(potluck, member, now)
+    }
+
+    /// Whoever is turned away can ask again, for as long as the invite is
+    /// the same.
+    pub fn turn_away(&mut self, potluck: PotluckId, member: MemberId) -> Result<()> {
+        self.ensure_waiting(potluck, member)?;
+        self.store.remove_knock(potluck, member)?;
+        self.change_in(potluck);
+        // Their own page waits for an answer, too.
+        self.change_for(member)
+    }
+
+    fn ensure_waiting(&self, potluck: PotluckId, member: MemberId) -> Result<()> {
+        let knocks = self.store.knocks(potluck)?;
+        ensure!(
+            knocks.iter().any(|one| one.member == member),
+            "they are not waiting any more"
+        );
+        Ok(())
+    }
+
+    pub fn set_door(&mut self, potluck: PotluckId, door: Door) -> Result<()> {
+        self.store.set_door(potluck, door)?;
+        self.change_in(potluck);
+        Ok(())
     }
 
     /// Two people of one name could not be told apart, and the second is
     /// most often the first one again, with another machine.
     fn ensure_free(&self, name: &str, potluck: PotluckId) -> Result<()> {
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
         let members = self.store.memberships(potluck, 0)?;
-        let taken = members
-            .iter()
-            .find(|one| one.name.to_lowercase() == name.to_lowercase());
-        if let Some(taken) = taken {
+        if let Some(taken) = members.iter().find(|one| same(&one.name)) {
             bail!(
                 "there is a {} in this potluck already. If that is you, press \"Add a machine\" \
                  on the potluck's page and use the link it shows. If not, pick another name",
+                taken.name
+            );
+        }
+
+        let knocks = self.store.knocks(potluck)?;
+        if let Some(taken) = knocks.iter().find(|one| same(&one.name)) {
+            bail!(
+                "a {} is waiting to be let in already. If that is you, somebody in the potluck \
+                 has to let you in. If not, pick another name",
                 taken.name
             );
         }
@@ -1060,6 +1125,7 @@ mod tests {
                 Answer::Joined { .. }
             ));
             let potluck = pool.store.potluck_by_slug("club").unwrap().unwrap();
+            pool.set_door(potluck.id, Door::Anyone).unwrap();
             let join = Question::Join {
                 invite: potluck.invite.clone(),
                 member: Some("ben".into()),
@@ -1420,6 +1486,8 @@ mod tests {
 
         assert_eq!(pool.store.neighbours(ada).unwrap(), [ada]);
         pool.join(&two.invite, Joiner::Known(ada), 0).unwrap();
+        assert_eq!(pool.store.neighbours(ada).unwrap(), [ada], "still waiting");
+        pool.let_in(two.id, ada, 0).unwrap();
         assert_eq!(pool.store.neighbours(ada).unwrap(), [ada, ben]);
         assert_eq!(pool.store.neighbours(cat).unwrap(), [cat]);
     }
@@ -1513,5 +1581,106 @@ mod tests {
         // The worker's report still pays for the build.
         club.pool.ended(key(ADA), job, 10.0, 2).unwrap();
         assert!(club.credit(ADA, 2) > 0.0);
+    }
+
+    /// Open the invite as somebody new, with a machine that lends.
+    fn knock(club: &mut Club, of: u8, name: &str, now: Time) -> (MemberId, Standing) {
+        let (sender, _) = unbounded_channel();
+        club.pool
+            .connect(key(of), "box", Visit::Stay, sender, now)
+            .unwrap();
+        let join = Question::Join {
+            invite: club.potluck.invite.clone(),
+            member: Some(name.into()),
+        };
+        let Answer::Joined { standing, .. } = club.pool.ask(key(of), "box", join, now) else {
+            panic!("{name} cannot even ask");
+        };
+        club.pool.offer(key(of), offer(1, &[]), now).unwrap();
+        let member = club.pool.store.machine(key(of)).unwrap().unwrap().member;
+        (member, standing)
+    }
+
+    // Behind a closed door the invite only lets somebody ask. Until they
+    // are let in they build for nobody, get nothing built, earn nothing
+    // and do not see the invite. After that they are like everybody else.
+    #[test]
+    fn a_newcomer_waits_at_the_door() {
+        const CAT: u8 = 3;
+
+        let mut club = Club::new();
+        club.pool.set_door(club.potluck.id, Door::Members).unwrap();
+        let (cat, standing) = knock(&mut club, CAT, "cat", 5);
+        assert_eq!(standing, Standing::Waiting);
+
+        assert!(matches!(club.place(BEN, "hello", 5), Answer::Nobody));
+        club.pool.tick(6, 1.0).unwrap();
+        let invites = club.pool.ask(key(CAT), "box", Question::Invites, 6);
+        assert!(matches!(invites, Answer::Invites { invites } if invites.is_empty()));
+        let members = |club: &Club| {
+            club.pool
+                .store
+                .memberships(club.potluck.id, 6)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(members(&club), 2);
+
+        club.pool.offer(key(ADA), offer(1, &[]), 6).unwrap();
+        assert!(matches!(club.place(CAT, "hello", 6), Answer::Nobody));
+
+        club.pool.let_in(club.potluck.id, cat, 7).unwrap();
+        assert_eq!(members(&club), 3);
+        assert_eq!(club.credit(CAT, 7), 0.0, "waiting earned something");
+        assert_eq!(club.placed(CAT, "hello", 7).worker, key(ADA));
+        assert!(club.pool.store.knocks(club.potluck.id).unwrap().is_empty());
+    }
+
+    // Whoever is turned away is gone from the door, and cannot be let in
+    // by somebody whose page was old. The same goes for a stranger who
+    // never asked.
+    #[test]
+    fn only_who_waits_is_let_in() {
+        const CAT: u8 = 3;
+
+        let mut club = Club::new();
+        let potluck = club.potluck.id;
+        club.pool.set_door(potluck, Door::Admins).unwrap();
+        let (cat, _) = knock(&mut club, CAT, "cat", 5);
+        club.pool.turn_away(potluck, cat).unwrap();
+
+        assert!(club.pool.let_in(potluck, cat, 6).is_err());
+        assert_eq!(club.pool.store.memberships(potluck, 6).unwrap().len(), 2);
+    }
+
+    // Two at the door with one name could not be told apart, so the
+    // second is asked for another.
+    #[test]
+    fn a_name_at_the_door_is_taken() {
+        let mut club = Club::new();
+        club.pool.set_door(club.potluck.id, Door::Members).unwrap();
+        knock(&mut club, 3, "cat", 5);
+
+        let invite = club.potluck.invite.clone();
+        let again = club.pool.join(&invite, Joiner::New("Cat"), 5);
+        assert!(again.is_err());
+    }
+
+    // Members who open the invite again stay members, however the door is.
+    // A new potluck has somebody look at who comes.
+    #[test]
+    fn a_member_does_not_wait() {
+        let mut club = Club::new();
+        club.pool.set_door(club.potluck.id, Door::Admins).unwrap();
+        let ben = club.pool.store.machine(key(BEN)).unwrap().unwrap().member;
+        let invite = club.potluck.invite.clone();
+        let (_, _, standing) = club.pool.join(&invite, Joiner::Known(ben), 5).unwrap();
+        assert_eq!(standing, Standing::In);
+
+        let (_, new) = club
+            .pool
+            .create("New", Joiner::Known(ben), Listing::Hidden, 5)
+            .unwrap();
+        assert_eq!(new.door, Door::Members);
     }
 }

@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use coordinator::Account;
 use daemon::Request;
-use potluck_protocol::{Answer, JobId, Listing, Question, RelayUrl, Status};
+use potluck_protocol::{Answer, JobId, Listing, Question, RelayUrl, Standing, Status};
 use state::{Kind, Pasted, SYSTEM_DIRECTORY, State, is_root, machine_name};
 use worker::Limits;
 
@@ -352,7 +352,12 @@ impl Here {
         let server = server.trim_end_matches('/');
         let state = self.state()?;
         let answer = runtime()?.block_on(coordinator::ask_once(self.account(server)?, question))?;
-        let Answer::Joined { potluck, member } = answer else {
+        let Answer::Joined {
+            potluck,
+            member,
+            standing,
+        } = answer
+        else {
             bail!(hook::problem(&answer));
         };
 
@@ -361,6 +366,9 @@ impl Here {
             println!("This machine is {member}'s now.");
         } else {
             println!("You are {member}. The potluck's page: {server}/p/{potluck}");
+        }
+        if standing == Standing::Waiting {
+            println!("Somebody there has to let you in first. Until then you have no pool.");
         }
         // With a service the rest is the configuration's business.
         if Path::new(SYSTEM_DIRECTORY).exists() {
@@ -623,6 +631,9 @@ fn print_status(status: &Status) {
     for potluck in &status.potlucks {
         let hours = potluck.credit / HOUR;
         println!("  {}: {hours:+.1} CPU-hours of credit", potluck.name);
+    }
+    for potluck in &status.waiting {
+        println!("  {potluck}: waiting to be let in");
     }
     for machine in &status.machines {
         let lent = match (&machine.offer, machine.online) {

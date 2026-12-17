@@ -79,7 +79,8 @@ new potlucks by name and size; `--hidden` keeps yours off.
 `join` and `create` need `sudo` on NixOS, because the key belongs to the
 service. The others work for anybody in `wheel`.
 
-To join a potluck, use the invite a member sent you (`/join/...`). To add
+To join a potluck, use the invite a member sent you (`/join/...`). In
+most potlucks somebody then has to let you in, on the potluck's page. To add
 another machine or your phone to yourself, make a code on
 [your page](https://nixpotluck.dev/me) (`/code/...`). Everything you add
 shares your credit. A phone can scan the code.

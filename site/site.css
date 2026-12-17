@@ -1080,6 +1080,68 @@ dialog dt b {
   margin-top: 16px;
 }
 
+/* Who can let people in. */
+#door {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+
+#door legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+#door label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#door input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.danger {
+  margin-top: 10px;
+  color: var(--tomato);
+  font-size: 14px;
+}
+
+#knocks {
+  border-color: var(--accent);
+}
+
+#knocks-list li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+#knocks .actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Only an admin has a use for the buttons. */
+#knocks.shut .actions {
+  display: none;
+}
+
+/* Somebody who has not been let in sees the name and nothing else. */
+.outside > section:not(.table) {
+  display: none;
+}
+
 #rotate-row {
   margin-top: 14px;
 }

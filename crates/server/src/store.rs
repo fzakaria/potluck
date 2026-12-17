@@ -4,8 +4,11 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use potluck_protocol::{Build, EndpointId, JobId, Listing, Outcome};
-use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use rusqlite::{
+    Connection, OptionalExtension, Row, ToSql, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::credit;
@@ -47,7 +50,9 @@ CREATE TABLE IF NOT EXISTS potlucks (
     invite  TEXT NOT NULL UNIQUE,
     created INTEGER NOT NULL,
     -- Whether strangers see its name and totals.
-    listed  INTEGER NOT NULL DEFAULT 0
+    listed  INTEGER NOT NULL DEFAULT 0,
+    -- Who lets people in: a `Door`.
+    door    TEXT NOT NULL DEFAULT 'anyone'
 );
 
 CREATE TABLE IF NOT EXISTS memberships (
@@ -62,6 +67,17 @@ CREATE TABLE IF NOT EXISTS memberships (
 );
 
 CREATE INDEX IF NOT EXISTS memberships_by_member ON memberships (member);
+
+-- Who opened an invite and has not been let in. They are kept apart from
+-- the members, so that nothing takes them for one.
+CREATE TABLE IF NOT EXISTS knocks (
+    potluck INTEGER NOT NULL REFERENCES potlucks,
+    member  INTEGER NOT NULL REFERENCES members,
+    since   INTEGER NOT NULL,
+    PRIMARY KEY (potluck, member)
+);
+
+CREATE INDEX IF NOT EXISTS knocks_by_member ON knocks (member);
 
 -- Machines an admin sent away, though their owner is still welcome.
 CREATE TABLE IF NOT EXISTS barred (
@@ -126,6 +142,48 @@ pub struct Potluck {
     pub name: String,
     pub invite: String,
     pub listing: Listing,
+    pub door: Door,
+}
+
+/// Who lets in somebody that opened the invite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Door {
+    /// Nobody has to. The link is enough.
+    Anyone,
+    #[default]
+    Members,
+    Admins,
+}
+
+impl ToSql for Door {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match self {
+            Self::Anyone => "anyone",
+            Self::Members => "members",
+            Self::Admins => "admins",
+        }
+        .into())
+    }
+}
+
+impl FromSql for Door {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "anyone" => Ok(Self::Anyone),
+            "members" => Ok(Self::Members),
+            "admins" => Ok(Self::Admins),
+            _ => Err(FromSqlError::InvalidType),
+        }
+    }
+}
+
+/// Somebody who waits to be let in.
+#[derive(Clone, Debug, Serialize)]
+pub struct Knock {
+    pub member: MemberId,
+    pub name: String,
+    pub since: Time,
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +322,10 @@ impl Store {
         if !db.column_exists(None, "potlucks", "listed")? {
             db.execute_batch("ALTER TABLE potlucks ADD listed INTEGER NOT NULL DEFAULT 0")?;
         }
+        // An invite from before the door goes on working as it did.
+        if !db.column_exists(None, "potlucks", "door")? {
+            db.execute_batch("ALTER TABLE potlucks ADD door TEXT NOT NULL DEFAULT 'anyone'")?;
+        }
         Ok(Self { db })
     }
 
@@ -391,9 +453,16 @@ impl Store {
         now: Time,
     ) -> Result<PotluckId> {
         self.run(
-            "INSERT INTO potlucks (slug, name, invite, created, listed)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![slug, name, invite, now, listing == Listing::Listed],
+            "INSERT INTO potlucks (slug, name, invite, created, listed, door)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                slug,
+                name,
+                invite,
+                now,
+                listing == Listing::Listed,
+                Door::default()
+            ],
         )?;
         Ok(self.db.last_insert_rowid())
     }
@@ -408,14 +477,14 @@ impl Store {
 
     fn one_potluck(&self, condition: &str, value: &str) -> Result<Option<Potluck>> {
         let query =
-            format!("SELECT id, slug, name, invite, listed FROM potlucks WHERE {condition}");
+            format!("SELECT id, slug, name, invite, listed, door FROM potlucks WHERE {condition}");
         Ok(self.one(&query, [value], potluck).optional()?)
     }
 
     /// The member's potlucks, in the order they were joined.
     pub fn potlucks(&self, member: MemberId) -> Result<Vec<Potluck>> {
         let mut query = self.db.prepare_cached(
-            "SELECT id, slug, name, invite, listed FROM potlucks
+            "SELECT id, slug, name, invite, listed, door FROM potlucks
              JOIN memberships ON potluck = id WHERE member = ?1 ORDER BY joined, id",
         )?;
         let rows = query.query_map([member], potluck)?;
@@ -423,9 +492,9 @@ impl Store {
     }
 
     pub fn listed_potlucks(&self) -> Result<Vec<Potluck>> {
-        let mut query = self
-            .db
-            .prepare_cached("SELECT id, slug, name, invite, listed FROM potlucks WHERE listed")?;
+        let mut query = self.db.prepare_cached(
+            "SELECT id, slug, name, invite, listed, door FROM potlucks WHERE listed",
+        )?;
         let rows = query.query_map([], potluck)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -458,6 +527,58 @@ impl Store {
             params![potluck, invite],
         )?;
         Ok(())
+    }
+
+    pub fn set_door(&self, potluck: PotluckId, door: Door) -> Result<()> {
+        self.run(
+            "UPDATE potlucks SET door = ?2 WHERE id = ?1",
+            params![potluck, door],
+        )?;
+        Ok(())
+    }
+
+    /// Knocking twice changes nothing.
+    pub fn add_knock(&self, potluck: PotluckId, member: MemberId, now: Time) -> Result<()> {
+        self.run(
+            "INSERT OR IGNORE INTO knocks (potluck, member, since) VALUES (?1, ?2, ?3)",
+            params![potluck, member, now],
+        )?;
+        Ok(())
+    }
+
+    /// True if the member was waiting.
+    pub fn remove_knock(&self, potluck: PotluckId, member: MemberId) -> Result<bool> {
+        let removed = self.run(
+            "DELETE FROM knocks WHERE potluck = ?1 AND member = ?2",
+            params![potluck, member],
+        )?;
+        Ok(removed == 1)
+    }
+
+    /// Who waits to be let in, the first one first.
+    pub fn knocks(&self, potluck: PotluckId) -> Result<Vec<Knock>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT member, name, since FROM knocks
+             JOIN members ON id = member WHERE potluck = ?1 ORDER BY since, member",
+        )?;
+        let rows = query.query_map([potluck], |row| {
+            Ok(Knock {
+                member: row.get(0)?,
+                name: row.get(1)?,
+                since: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The potlucks that a member waits for.
+    pub fn knocked_at(&self, member: MemberId) -> Result<Vec<Potluck>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id, slug, name, invite, listed, door FROM potlucks
+             JOIN knocks ON potluck = id WHERE member = ?1 ORDER BY since, id",
+        )?;
+        let rows = query.query_map([member], potluck)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Joining twice changes nothing.
@@ -862,6 +983,7 @@ fn potluck(row: &Row) -> rusqlite::Result<Potluck> {
         } else {
             Listing::Hidden
         },
+        door: row.get(5)?,
     })
 }
 
@@ -1008,6 +1130,7 @@ mod tests {
         let store = Store::prepare(db).unwrap();
         let old = store.potluck_by_slug("old").unwrap().unwrap();
         assert_eq!(old.listing, Listing::Hidden);
+        assert_eq!(old.door, Door::Anyone, "its invite works as it did");
     }
 
     // Builds add up by the day they ended on, for one potluck and back to

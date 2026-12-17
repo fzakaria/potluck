@@ -73,6 +73,8 @@ credit belongs to the member. Each machine and each browser has its own
 key, and no key is ever copied.
 
 - **The invite** makes a new member. One link serves the whole potluck.
+  It lets somebody ask, and a member lets them in. Until then they see
+  the potluck's name, build for nobody and get nothing built.
 - **A link code** adds a key to an existing member. `potluck open` prints
   one on a machine that is already in, and so does a member's page.
   `potluck join` takes it like an invite. It
@@ -87,6 +89,9 @@ Whoever creates a potluck is its admin and can name more.
 
 - **The invite** can be changed. The old link stops working, and nobody
   who is in notices.
+- **Who lets people in** is any member at first. An admin can keep that
+  for admins, or let in anyone with the link. Potlucks from before this
+  choice let in anyone until an admin changes it.
 - **Removing** a machine or a member stops their builds and gives them
   no more.
 - **What they built** stays in other people's stores. Nothing takes it

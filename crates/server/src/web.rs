@@ -24,7 +24,8 @@ use crate::{
     App, now,
     pool::{Change, Joiner, Listed, Pool, Totals},
     store::{
-        ClientDay, DAY, Day, MachineDay, Made, MemberId, Membership, Potluck, PotluckId, Role, Time,
+        ClientDay, DAY, Day, Door, Knock, MachineDay, Made, MemberId, Membership, Potluck,
+        PotluckId, Role, Time,
     },
 };
 
@@ -61,6 +62,9 @@ pub fn routes() -> Router<App> {
         .route("/potluck/{slug}/day/{day}", get(day))
         .route("/potluck/{slug}/invite", post(rotate))
         .route("/potluck/{slug}/listing", post(listing))
+        .route("/potluck/{slug}/door", post(door))
+        .route("/potluck/{slug}/let-in", post(let_in))
+        .route("/potluck/{slug}/turn-away", post(turn_away))
         .route("/potluck/{slug}/admin", post(admin))
         .route("/potluck/{slug}/remove-member", post(remove_member))
         .route("/potluck/{slug}/remove-machine", post(bar_machine))
@@ -166,7 +170,7 @@ struct Join {
 async fn join(State(app): State<App>, visitor: Visitor, Json(body): Json<Join>) -> Reply<Response> {
     let mut pool = app.pool();
     let who = joiner(&visitor, &body.member)?;
-    let (member, potluck) = pool.join(&body.invite, who, now())?;
+    let (member, potluck, _) = pool.join(&body.invite, who, now())?;
     signed_in(&app, &pool, member, Went { slug: potluck.slug })
 }
 
@@ -186,6 +190,7 @@ struct Invitation {
     potluck: String,
     slug: String,
     members: usize,
+    door: Door,
     /// The visitor's name, if the browser is signed in.
     you: Option<String>,
 }
@@ -208,6 +213,7 @@ async fn invite(
 
     Ok(Json(Invitation {
         members: pool.store.memberships(potluck.id, now())?.len(),
+        door: potluck.door,
         potluck: potluck.name,
         slug: potluck.slug,
         you,
@@ -259,6 +265,8 @@ struct Me {
     name: String,
     machines: Vec<MachineView>,
     potlucks: Vec<MyPotluck>,
+    /// The names of those that have not let the member in yet.
+    waiting: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -315,7 +323,9 @@ async fn me(State(app): State<App>, visitor: Visitor) -> Reply<Json<Me>> {
         });
     }
 
+    let waiting = pool.store.knocked_at(member)?;
     Ok(Json(Me {
+        waiting: waiting.into_iter().map(|potluck| potluck.name).collect(),
         name: pool.store.member_name(member)?,
         machines: machines(&pool, member, member)?,
         potlucks,
@@ -404,8 +414,24 @@ fn own_machine(pool: &Pool, visitor: &Visitor, key: EndpointId) -> Reply<()> {
 // A potluck's page.
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum PotluckPage {
+    Inside(Box<PotluckView>),
+    /// All that somebody sees who has not been let in.
+    Waiting {
+        name: String,
+        waiting: bool,
+        you: String,
+    },
+}
+
+#[derive(Serialize)]
 struct PotluckView {
     listing: Listing,
+    door: Door,
+    /// Who waits to be let in, and whether the visitor can let them.
+    knocks: Vec<Knock>,
+    opens: bool,
     name: String,
     slug: String,
     invite: String,
@@ -467,10 +493,20 @@ async fn potluck(
     State(app): State<App>,
     visitor: Visitor,
     Path(slug): Path<String>,
-) -> Reply<Json<PotluckView>> {
+) -> Reply<Json<PotluckPage>> {
     let member = visitor.member()?;
     let pool = app.pool();
     let now = now();
+
+    let knocked = pool.store.knocked_at(member)?;
+    if let Some(potluck) = knocked.into_iter().find(|one| one.slug == slug) {
+        return Ok(Json(PotluckPage::Waiting {
+            name: potluck.name,
+            waiting: true,
+            you: pool.store.member_name(member)?,
+        }));
+    }
+
     let (potluck, membership) = enter(&pool, &slug, member)?;
 
     let mut members = Vec::new();
@@ -539,8 +575,11 @@ async fn potluck(
     // The order in which a free slot is given out.
     queue.sort_by(|a, b| b.credit.total_cmp(&a.credit));
 
-    Ok(Json(PotluckView {
+    Ok(Json(PotluckPage::Inside(Box::new(PotluckView {
         listing: potluck.listing,
+        door: potluck.door,
+        knocks: pool.store.knocks(potluck.id)?,
+        opens: opens(&potluck, &membership),
         you: membership.name,
         admin: membership.role == Role::Admin,
         name: potluck.name,
@@ -552,7 +591,7 @@ async fn potluck(
         jobs,
         queue,
         members,
-    }))
+    }))))
 }
 
 #[derive(Serialize)]
@@ -612,6 +651,63 @@ fn as_admin(pool: &Pool, slug: &str, visitor: &Visitor) -> Reply<Potluck> {
         ));
     }
     Ok(potluck)
+}
+
+/// Whether a member may let people in.
+fn opens(potluck: &Potluck, membership: &Membership) -> bool {
+    potluck.door != Door::Admins || membership.role == Role::Admin
+}
+
+fn as_opener(pool: &Pool, slug: &str, visitor: &Visitor) -> Reply<Potluck> {
+    let (potluck, membership) = enter(pool, slug, visitor.member()?)?;
+    if !opens(&potluck, &membership) {
+        return Err(Refusal(
+            StatusCode::FORBIDDEN,
+            "only an admin lets people in here".into(),
+        ));
+    }
+    Ok(potluck)
+}
+
+async fn let_in(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<TheMember>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_opener(&pool, &slug, &visitor)?;
+    pool.let_in(potluck.id, body.member, now())?;
+    Ok(Json(()))
+}
+
+async fn turn_away(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<TheMember>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_opener(&pool, &slug, &visitor)?;
+    pool.turn_away(potluck.id, body.member)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+struct SetDoor {
+    door: Door,
+}
+
+async fn door(
+    State(app): State<App>,
+    visitor: Visitor,
+    Path(slug): Path<String>,
+    Json(body): Json<SetDoor>,
+) -> Reply<Json<()>> {
+    let mut pool = app.pool();
+    let potluck = as_admin(&pool, &slug, &visitor)?;
+    pool.set_door(potluck.id, body.door)?;
+    Ok(Json(()))
 }
 
 async fn rotate(

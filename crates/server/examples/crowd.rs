@@ -91,6 +91,8 @@ async fn main() -> Result<()> {
         let page = format!("/api/potluck/{slug}");
         let (_, potluck) = request(cli.server, &page, &cookie, None).await?;
         let invite = field(&potluck, "invite")?;
+        let door = serde_json::json!({ "door": "anyone" });
+        request(cli.server, &format!("{page}/door"), &cookie, Some(&door)).await?;
 
         for machine in 0..cli.machines {
             join(&cli, &times, &invite, format!("machine-{machine}")).await?;

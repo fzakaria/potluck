@@ -50,6 +50,13 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     BUILD = "nix-build ${network.builds} --no-out-link"
     SERVER = "${network.serverUrl}"
+    CURL = "curl -sf -b /tmp/jar -c /tmp/jar -H 'content-type: application/json'"
+    PAGE = f"{SERVER}/api/potluck/sunday-builders"
+
+    def let_in(name):
+        """Press the button on the potluck's page, in Alice's browser."""
+        waiting = public.succeed(f"{CURL} {PAGE} | jq -e '.knocks[] | select(.name == \"{name}\").member'").strip()
+        public.succeed(f"{CURL} {PAGE}/let-in -d '{{\"member\": {waiting}}}'")
 
     start_all()
     public.wait_for_unit("potluck-server")
@@ -69,9 +76,18 @@ pkgs.testers.runNixOSTest {
         out = alice.succeed(f"potluck create 'Sunday builders' --as alice --server {SERVER}")
         invite = out.strip().splitlines()[-1].split(": ")[1]
         assert invite.startswith(f"{SERVER}/join/sunday-builders-"), invite
-        bob.succeed(f"potluck join {invite} --as bob")
+        bob.succeed(f"potluck join {invite} --as bob | grep 'has to let you in'")
         alice.wait_until_succeeds("potluck status | grep 'alice: online'")
         bob.wait_until_succeeds("potluck status | grep 'lends 1 CPUs, 1 builds at once'")
+
+    with subtest("a newcomer gets no builds until somebody lets them in"):
+        bob.succeed("potluck status | grep 'Sunday builders: waiting to be let in'")
+        alice.fail("potluck test")
+        bob.fail(f"potluck invite | grep {invite}")
+        code = alice.succeed("potluck open").strip().split("/")[-1]
+        public.succeed(f"{CURL} {SERVER}/api/sign-in -d '{{\"code\": \"{code}\"}}'")
+        let_in("bob")
+        bob.succeed(f"potluck invite | grep {invite}")
 
     with subtest("a stranger sees the totals of a listed potluck, and nothing else"):
         listed = public.wait_until_succeeds(f"curl -sf {SERVER}/api/listed | grep Sunday", timeout=60)
@@ -122,6 +138,7 @@ pkgs.testers.runNixOSTest {
     with subtest("without the module, a worker asks sudo and keeps its owner's key"):
         zoe = "su - zoe -c"
         public.succeed(f"{zoe} 'potluck join {invite} --as zoe'")
+        let_in("zoe")
         public.succeed(f"{zoe} 'POTLUCK_RELAY=${network.relayUrl} potluck worker --cpus 1 --memory 500M' >/tmp/worker 2>&1 &")
         public.wait_until_succeeds(f"{zoe} 'potluck status' | grep 'lends 1 CPUs'", timeout=60)
         public.succeed("systemctl show 'run-*.scope' -p MemoryMax | grep 524288000")
