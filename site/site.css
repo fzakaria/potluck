@@ -137,6 +137,19 @@ h2 {
   min-width: 0;
 }
 
+/* What somebody should have read before inviting anybody. */
+.panel.warning {
+  border-color: var(--tomato);
+}
+
+.warning h2 {
+  color: var(--tomato);
+}
+
+.warning strong {
+  color: var(--ink);
+}
+
 header.brand {
   display: flex;
   flex-wrap: wrap;
