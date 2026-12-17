@@ -37,14 +37,14 @@ function sure(label, act) {
   return button;
 }
 
-function boardRow(member, most, colour, admin) {
-  const bar = (kind, seconds) =>
-    html(
-      "span",
-      { class: `bar ${kind}` },
-      seconds > 0 ? html("i", { style: `width: ${(seconds / most) * 100}%` }) : html("span"),
-      html("em", {}, `${cpuTime(seconds)} ${kind}`),
-    );
+/** The parts of a balance, in the order of the table's columns. */
+const PARTS = [
+  ["Built for others", ({ brought }) => brought],
+  ["On and ready", ({ standby }) => standby],
+  ["Used", ({ eaten }) => -eaten],
+];
+
+function boardRow(member, colour, admin) {
   const remove = sure(member.you ? "Leave" : "Remove", async () => {
     await api(`${path}/remove-member`, { member: member.id });
     if (member.you) {
@@ -62,28 +62,29 @@ function boardRow(member, most, colour, admin) {
   );
 
   return html(
-    "li",
+    "tr",
     { style: `--who: ${colour}` },
     html(
-      "span",
+      "td",
       { class: "who" },
       html("b", {}, member.name),
       member.admin && html("em", {}, "admin"),
       html("em", {}, member.machines.join(", ") || "no machine yet"),
     ),
+    ...PARTS.map(([label, part]) => {
+      const seconds = part(member);
+      return html("td", { "data-label": label, class: seconds === 0 && "none" }, credit(seconds));
+    }),
+    html("td", { class: "total" }, credit(member.credit)),
     html(
-      "span",
-      { class: "bars" },
-      bar("built", member.brought),
-      bar("ready", member.standby),
-      bar("used", member.eaten),
-    ),
-    html("strong", {}, credit(member.credit)),
-    html(
-      "span",
-      { class: "actions" },
-      admin && !member.admin && promote,
-      (admin || member.you) && remove,
+      "td",
+      {},
+      html(
+        "span",
+        { class: "actions" },
+        admin && !member.admin && promote,
+        (admin || member.you) && remove,
+      ),
     ),
   );
 }
@@ -289,14 +290,14 @@ async function draw() {
       cpuTime(one.eaten),
       cpuTime(one.standby),
       credit(one.credit),
+      one.machines,
     ]),
   );
   if (board !== drawnBoard) {
     drawnBoard = board;
-    const most = Math.max(...pool.members.flatMap((one) => [one.brought, one.eaten, one.standby]));
     const ranked = [...pool.members].sort((a, b) => b.credit - a.credit);
     $("board").replaceChildren(
-      ...ranked.map((member) => boardRow(member, most, colourOf(member.name), pool.admin)),
+      ...ranked.map((member) => boardRow(member, colourOf(member.name), pool.admin)),
     );
     $("awards").textContent = awards(pool.members);
   }
@@ -317,6 +318,19 @@ $("stove").replaceChildren(
     "On the stove",
     "Builds that are under way, waiting for a machine, or finished in the last half hour. When there are many, the oldest are left out.",
     "Press a build to see more about it.",
+  ),
+);
+$("standing").replaceChildren(
+  ...noted(
+    "Who goes first",
+    "Building for others earns credit, and so does a machine that is on and ready, at a tenth of the rate. Your builds on other people's machines use it up.",
+    "The columns are from the last seven days. Credit and debt halve every week, so older help still counts a little.",
+    "A build between your own machines costs and earns nothing.",
+  ),
+);
+$("board-head").append(
+  ...["Member", ...PARTS.map(([label]) => label), "Credit", ""].map((label) =>
+    html("th", { scope: "col" }, label),
   ),
 );
 $("listing").append(

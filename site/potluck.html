@@ -73,12 +73,14 @@
       </section>
 
       <section class="panel">
-        <h2>Who brought what</h2>
-        <p class="small">
-          CPU time in the last seven days. The number on the right is credit: whoever has the most
-          goes first when machines are short.
-        </p>
-        <ol class="board" id="board"></ol>
+        <h2 id="standing">Who goes first</h2>
+        <p class="small">When machines are short, the person with the most credit is next.</p>
+        <table class="board">
+          <thead>
+            <tr id="board-head"></tr>
+          </thead>
+          <tbody id="board"></tbody>
+        </table>
         <p class="awards" id="awards"></p>
       </section>
 
