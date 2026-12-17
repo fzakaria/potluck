@@ -11,7 +11,7 @@ use potluck_protocol::{
 };
 use rand::Rng;
 use serde::Serialize;
-use tokio::sync::{mpsc::UnboundedSender, watch};
+use tokio::sync::{broadcast, mpsc::UnboundedSender};
 
 use crate::{
     credit,
@@ -38,6 +38,10 @@ const INVITE_LENGTH: usize = 12;
 const CODE_LENGTH: usize = 16;
 const SESSION_LENGTH: usize = 40;
 
+/// More CPUs than any machine has. The public list is sorted by what
+/// machines say of themselves.
+const CPUS_LIMIT: f64 = 4096.0;
+
 /// The longest name of a person, a machine or a potluck, in letters.
 const NAME_LIMIT: usize = 40;
 
@@ -49,8 +53,20 @@ pub struct Pool {
     codes: HashMap<String, Code>,
     connections: u64,
     turns: u64,
-    changed: watch::Sender<u64>,
+    changes: broadcast::Sender<Change>,
 }
+
+/// Something happened that pages show. It says whose pages, and the pages
+/// ask for the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// Whoever's own page it is on.
+    pub member: Option<MemberId>,
+    pub potlucks: Vec<PotluckId>,
+}
+
+/// How many changes a slow page may be behind. After more it reloads.
+const CHANGES_KEPT: usize = 1024;
 
 /// A machine with an open socket.
 pub struct Online {
@@ -66,7 +82,7 @@ pub struct Online {
 
 /// All that a stranger gets to know about a potluck. Whatever is added
 /// here is public, and the pages have to say so.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Listed {
     pub name: String,
     pub members: usize,
@@ -135,17 +151,42 @@ impl Pool {
             codes: HashMap::new(),
             connections: 0,
             turns: 0,
-            changed: watch::Sender::new(0),
+            changes: broadcast::Sender::new(CHANGES_KEPT),
         })
     }
 
-    /// Counts up whenever a page would look different.
-    pub fn changes(&self) -> watch::Receiver<u64> {
-        self.changed.subscribe()
+    pub fn changes(&self) -> broadcast::Receiver<Change> {
+        self.changes.subscribe()
     }
 
-    fn change(&self) {
-        self.changed.send_modify(|count| *count += 1);
+    /// Something about a potluck as a whole.
+    fn change_in(&self, potluck: PotluckId) {
+        // Nobody may be looking, which is no failure.
+        let _ = self.changes.send(Change {
+            member: None,
+            potlucks: vec![potluck],
+        });
+    }
+
+    /// Something about a member, whom all of the member's potlucks show.
+    fn change_for(&self, member: MemberId) -> Result<()> {
+        if self.changes.receiver_count() == 0 {
+            return Ok(());
+        }
+        let potlucks = self.store.potlucks(member)?;
+        let _ = self.changes.send(Change {
+            member: Some(member),
+            potlucks: potlucks.iter().map(|potluck| potluck.id).collect(),
+        });
+        Ok(())
+    }
+
+    /// Something about a machine, if it is anybody's.
+    fn change_at(&self, key: EndpointId) -> Result<()> {
+        match self.store.machine(key)? {
+            Some(machine) => self.change_for(machine.member),
+            None => Ok(()),
+        }
     }
 
     // Machines come and go.
@@ -181,7 +222,7 @@ impl Pool {
                 offer: None,
             },
         );
-        self.change();
+        self.change_at(key)?;
         Ok((Some(self.connections), member))
     }
 
@@ -214,8 +255,8 @@ impl Pool {
         }
         if let Some(machine) = self.store.machine(key)? {
             self.store.saw_machine(key, &machine.name, now)?;
+            self.change_for(machine.member)?;
         }
-        self.change();
         Ok(())
     }
 
@@ -231,7 +272,10 @@ impl Pool {
             offer.speed.is_finite() && offer.speed > 0.0,
             "a speed is a number above zero"
         );
-        ensure!(offer.cpus.is_finite(), "that many CPUs is not a number");
+        ensure!(
+            offer.cpus > 0.0 && offer.cpus <= CPUS_LIMIT,
+            "a machine has between 0 and {CPUS_LIMIT} CPUs"
+        );
 
         // The worker knows best what it is doing.
         let mut lost = Vec::new();
@@ -252,8 +296,7 @@ impl Pool {
         if let Some(online) = self.online.get_mut(&key) {
             online.offer = Some(offer);
         }
-        self.change();
-        Ok(())
+        self.change_at(key)
     }
 
     pub fn started(&mut self, key: EndpointId, id: JobId, now: Time) -> Result<()> {
@@ -266,8 +309,7 @@ impl Pool {
 
         running.started = true;
         self.store.start_job(id, now)?;
-        self.change();
-        Ok(())
+        self.change_at(key)
     }
 
     pub fn ended(&mut self, key: EndpointId, id: JobId, cpu_seconds: f64, now: Time) -> Result<()> {
@@ -295,41 +337,19 @@ impl Pool {
             self.store
                 .enter(job.potluck, job.client, Entry::Eaten(worth), now)?;
         }
-        self.change();
+
+        self.change_for(job.owner)?;
+        if job.client != job.owner {
+            self.change_for(job.client)?;
+        }
         Ok(())
     }
 
     /// What time alone does: pay the machines that are ready, and give up
-    /// on what has not been heard of.
+    /// on what has not been heard of. Pages are not told of the pay, which
+    /// changes a little all the time, and look for themselves now and then.
     pub fn tick(&mut self, now: Time, elapsed: f64) -> Result<()> {
-        let ready: Vec<(EndpointId, Offer)> = self
-            .online
-            .iter()
-            .filter_map(|(key, online)| Some((*key, online.offer.clone()?)))
-            .collect();
-        for (key, offer) in ready {
-            let Some(machine) = self.store.machine(key)? else {
-                continue;
-            };
-            if machine.paused {
-                continue;
-            }
-
-            // A machine in two potlucks is one machine, not two.
-            let potlucks = self.store.potlucks_of_machine(&machine)?;
-            let earned = credit::standby(
-                offer.cpus,
-                offer.speed,
-                self.free_slots(key, &offer),
-                offer.slots,
-                elapsed,
-            );
-            let share = earned / potlucks.len().max(1) as f64;
-            for potluck in potlucks {
-                self.store
-                    .enter(potluck, machine.member, Entry::Standby(share), now)?;
-            }
-        }
+        self.store.together(|| self.pay_the_ready(now, elapsed))?;
 
         let given_up: Vec<JobId> = self
             .running
@@ -347,9 +367,51 @@ impl Pool {
             self.cancel(id, now)?;
         }
 
-        self.wants.retain(|_, asked| now - asked.last <= WANT_LASTS);
+        // Whoever stopped asking leaves the line.
+        let mut gone = BTreeSet::new();
+        self.wants.retain(|_, asked| {
+            let waits = now - asked.last <= WANT_LASTS;
+            if !waits {
+                gone.insert(asked.member);
+            }
+            waits
+        });
+        for member in gone {
+            self.change_for(member)?;
+        }
+
         self.codes.retain(|_, code| code.until > now);
-        self.change();
+        Ok(())
+    }
+
+    fn pay_the_ready(&self, now: Time, elapsed: f64) -> Result<()> {
+        let taken = self.taken_slots();
+        for (key, online) in &self.online {
+            let Some(offer) = &online.offer else {
+                continue;
+            };
+            let Some(machine) = self.store.machine(*key)? else {
+                continue;
+            };
+            if machine.paused {
+                continue;
+            }
+
+            // A machine in two potlucks is one machine, not two.
+            let potlucks = self.store.potlucks_of_machine(&machine)?;
+            let earned = credit::standby(
+                offer.cpus,
+                offer.speed,
+                free_slots(&taken, *key, offer),
+                offer.slots,
+                elapsed,
+            );
+            let share = earned / potlucks.len().max(1) as f64;
+            for potluck in potlucks {
+                self.store
+                    .enter(potluck, machine.member, Entry::Standby(share), now)?;
+            }
+        }
         Ok(())
     }
 
@@ -361,13 +423,13 @@ impl Pool {
         self.end(id, None, now)
     }
 
-    pub fn free_slots(&self, key: EndpointId, offer: &Offer) -> u32 {
-        let taken = self
-            .running
-            .values()
-            .filter(|running| running.worker == key)
-            .count();
-        offer.slots.saturating_sub(taken as u32)
+    /// How many builds each machine has.
+    fn taken_slots(&self) -> HashMap<EndpointId, u32> {
+        let mut taken = HashMap::new();
+        for running in self.running.values() {
+            *taken.entry(running.worker).or_default() += 1;
+        }
+        taken
     }
 
     // Questions.
@@ -405,7 +467,7 @@ impl Pool {
                 ensure!(known.is_none(), "this machine is already linked");
                 let member = self.redeem(code, now)?;
                 self.store.add_machine(key, member, &tidy(name)?, now)?;
-                self.change();
+                self.change_for(member)?;
                 return Ok(Answer::Joined {
                     potluck: String::new(),
                     member: self.store.member_name(member)?,
@@ -422,7 +484,7 @@ impl Pool {
         if known.is_none() {
             self.store.add_machine(key, member, &tidy(name)?, now)?;
         }
-        self.change();
+        self.change_for(member)?;
         Ok(Answer::Joined {
             potluck: potluck.slug,
             member: self.store.member_name(member)?,
@@ -454,7 +516,7 @@ impl Pool {
             Question::Place(build) => self.place(key, member, build, now),
             Question::Outcome { job, outcome } => {
                 self.store.set_outcome(job, member, outcome)?;
-                self.change();
+                self.change_for(member)?;
                 Ok(Answer::Done)
             }
             Question::Status => Ok(Answer::Status(self.status(member, now)?)),
@@ -537,7 +599,7 @@ impl Pool {
 
     pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {
         self.store.set_listing(potluck, listing)?;
-        self.change();
+        self.change_in(potluck);
         Ok(())
     }
 
@@ -563,7 +625,7 @@ impl Pool {
             .store
             .add_potluck(&slug, &name, &invite, listing, now)?;
         self.store.add_membership(id, member, Role::Admin, now)?;
-        self.change();
+        self.change_for(member)?;
 
         let potluck = self.store.potluck_by_slug(&slug)?.context("just made")?;
         Ok((member, potluck))
@@ -581,7 +643,7 @@ impl Pool {
         let member = self.member(who, now)?;
         self.store
             .add_membership(potluck.id, member, Role::Member, now)?;
-        self.change();
+        self.change_for(member)?;
         Ok((member, potluck))
     }
 
@@ -613,7 +675,7 @@ impl Pool {
     /// notices.
     pub fn rotate(&mut self, potluck: &Potluck) -> Result<()> {
         self.store.set_invite(potluck.id, &invite(&potluck.slug))?;
-        self.change();
+        self.change_in(potluck.id);
         Ok(())
     }
 
@@ -622,12 +684,13 @@ impl Pool {
             self.ensure_other_admin(potluck, member)?;
         }
         self.store.set_role(potluck, member, role)?;
-        self.change();
+        self.change_in(potluck);
         Ok(())
     }
 
     pub fn remove_member(&mut self, potluck: PotluckId, member: MemberId, now: Time) -> Result<()> {
         self.ensure_other_admin(potluck, member)?;
+        self.change_for(member)?;
         self.store.remove_membership(potluck, member)?;
         self.cancel_where(now, |job| {
             job.potluck == potluck && (job.client == member || job.owner == member)
@@ -647,18 +710,19 @@ impl Pool {
     /// An admin sends one machine away. Its owner stays.
     pub fn bar_machine(&mut self, potluck: PotluckId, key: EndpointId, now: Time) -> Result<()> {
         self.store.bar_machine(potluck, key)?;
+        self.change_in(potluck);
         let key = key.to_string();
         self.cancel_where(now, |job| job.potluck == potluck && job.worker == key)
     }
 
     pub fn pause_machine(&mut self, key: EndpointId, paused: bool) -> Result<()> {
         self.store.pause_machine(key, paused)?;
-        self.change();
-        Ok(())
+        self.change_at(key)
     }
 
     /// The owner takes a machine back.
     pub fn remove_machine(&mut self, key: EndpointId, now: Time) -> Result<()> {
+        self.change_at(key)?;
         self.store.remove_machine(key)?;
         // Dropping the sender closes the socket.
         self.online.remove(&key);
@@ -676,7 +740,6 @@ impl Pool {
         for id in found {
             self.cancel(id, now)?;
         }
-        self.change();
         Ok(())
     }
 
@@ -729,29 +792,37 @@ impl Pool {
             })
             .turn;
 
-        let workers = self.workers()?;
-        let mut wants = Vec::new();
+        // Whoever has nothing to do with this member's potlucks changes
+        // nothing about who gets this build.
+        let mut near = HashMap::new();
         let mut credit = HashMap::new();
+        for neighbour in self.store.neighbours(member)? {
+            let mut potlucks = Vec::new();
+            for potluck in self.store.potlucks(neighbour)? {
+                potlucks.push(potluck.id);
+            }
+            near.insert(neighbour, potlucks);
+        }
+        for potluck in near.values().flatten().collect::<BTreeSet<_>>() {
+            for one in self.store.memberships(*potluck, now)? {
+                credit.insert((one.member, *potluck), one.credit);
+            }
+        }
+
+        let workers = self.workers(near.keys())?;
+        let mut wants = Vec::new();
         for ((client, _), asked) in &self.wants {
+            let Some(potlucks) = near.get(&asked.member) else {
+                continue;
+            };
             if now - asked.last > WANT_LASTS {
                 continue;
             }
 
-            let potlucks: Vec<PotluckId> = self
-                .store
-                .potlucks(asked.member)?
-                .iter()
-                .map(|potluck| potluck.id)
-                .collect();
-            for potluck in &potlucks {
-                if let Some(membership) = self.store.membership(*potluck, asked.member, now)? {
-                    credit.insert((asked.member, *potluck), membership.credit);
-                }
-            }
             wants.push(Want {
                 client: *client,
                 member: asked.member,
-                potlucks,
+                potlucks: potlucks.clone(),
                 build: asked.build.clone(),
                 built_by: BTreeSet::from_iter(self.store.built_by(&asked.build.derivation)?),
                 turn: asked.turn,
@@ -765,7 +836,10 @@ impl Pool {
         let (worker, potluck) = match schedule::place(asking, &wants, &workers, &credit) {
             Verdict::Place(worker, potluck) => (worker, potluck),
             Verdict::Busy => {
-                self.change();
+                // Asking again changes nothing that a page shows.
+                if turn == asked {
+                    self.change_for(member)?;
+                }
                 return Ok(Answer::Busy);
             }
             Verdict::Nobody => {
@@ -794,7 +868,8 @@ impl Pool {
             },
         );
         self.send(worker, ToMachine::Expect { job, client });
-        self.change();
+        self.change_for(member)?;
+        self.change_for(machine.member)?;
 
         Ok(Answer::Placed(Placement {
             job,
@@ -805,28 +880,30 @@ impl Pool {
         }))
     }
 
-    fn workers(&self) -> Result<Vec<Worker>> {
+    /// The machines of some members, as far as they take builds now.
+    fn workers<'a>(&self, owners: impl Iterator<Item = &'a MemberId>) -> Result<Vec<Worker>> {
+        let taken = self.taken_slots();
         let mut workers = Vec::new();
-        for (key, online) in &self.online {
-            let Some(offer) = &online.offer else {
-                continue;
-            };
-            let Some(machine) = self.store.machine(*key)? else {
-                continue;
-            };
-            if machine.paused {
-                continue;
-            }
+        for owner in owners {
+            for machine in self.store.machines(*owner)? {
+                let online = self.online.get(&machine.key);
+                let Some(offer) = online.and_then(|online| online.offer.as_ref()) else {
+                    continue;
+                };
+                if machine.paused {
+                    continue;
+                }
 
-            workers.push(Worker {
-                key: *key,
-                owner: machine.member,
-                potlucks: BTreeSet::from_iter(self.store.potlucks_of_machine(&machine)?),
-                systems: offer.systems.clone(),
-                features: offer.features.clone(),
-                speed: offer.speed,
-                free: self.free_slots(*key, offer),
-            });
+                workers.push(Worker {
+                    key: machine.key,
+                    owner: machine.member,
+                    potlucks: BTreeSet::from_iter(self.store.potlucks_of_machine(&machine)?),
+                    systems: offer.systems.clone(),
+                    features: offer.features.clone(),
+                    speed: offer.speed,
+                    free: free_slots(&taken, machine.key, offer),
+                });
+            }
         }
         Ok(workers)
     }
@@ -849,6 +926,12 @@ fn joiner<'a>(member: Option<MemberId>, name: &'a Option<String>) -> Result<Join
         (None, Some(name)) => Ok(Joiner::New(name)),
         (None, None) => bail!("say what people should call you"),
     }
+}
+
+fn free_slots(taken: &HashMap<EndpointId, u32>, key: EndpointId, offer: &Offer) -> u32 {
+    offer
+        .slots
+        .saturating_sub(taken.get(&key).copied().unwrap_or(0))
 }
 
 /// A name as people will see it.
@@ -1266,5 +1349,41 @@ mod tests {
         assert!(format!("{:#}", twice.unwrap_err()).contains("Ada"));
         assert_eq!(pool.store.memberships(club.id, 0).unwrap().len(), 1);
         pool.join(&club.invite, Joiner::New("Bea"), 0).unwrap();
+    }
+
+    // A page is told what happens in its own potluck, and stays quiet when
+    // something happens in another, or when only time goes by.
+    #[test]
+    fn pages_hear_of_their_own_potluck() {
+        let mut club = Club::new();
+        let (stranger, other) = club
+            .pool
+            .create("Other", Joiner::New("cat"), Listing::Hidden, 0)
+            .unwrap();
+        let mut changes = club.pool.changes();
+
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        assert_eq!(changes.try_recv().unwrap().potlucks, [club.potluck.id]);
+        club.pool.rotate(&other).unwrap();
+        assert_eq!(changes.try_recv().unwrap().potlucks, [other.id]);
+        club.pool.make_code(stranger, 0);
+        club.pool.tick(10, 10.0).unwrap();
+        assert!(changes.try_recv().is_err());
+    }
+
+    // Two potlucks with a member in common compete for that member's
+    // machine, so they are neighbours. A third that shares nobody is not.
+    #[test]
+    fn neighbours_share_somebody() {
+        let mut pool = Pool::new(Store::in_memory(), 0).unwrap();
+        let mut create = |name, who| pool.create(name, who, Listing::Hidden, 0).unwrap();
+        let (ada, _) = create("One", Joiner::New("ada"));
+        let (ben, two) = create("Two", Joiner::New("ben"));
+        let (cat, _) = create("Three", Joiner::New("cat"));
+
+        assert_eq!(pool.store.neighbours(ada).unwrap(), [ada]);
+        pool.join(&two.invite, Joiner::Known(ada), 0).unwrap();
+        assert_eq!(pool.store.neighbours(ada).unwrap(), [ada, ben]);
+        assert_eq!(pool.store.neighbours(cat).unwrap(), [cat]);
     }
 }

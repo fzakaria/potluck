@@ -56,6 +56,7 @@ struct Cli {
 #[derive(Clone)]
 pub struct App {
     pool: Arc<Mutex<Pool>>,
+    listed: Arc<Mutex<web::KeptList>>,
     url: Arc<str>,
 }
 
@@ -64,6 +65,11 @@ impl App {
     /// in the middle of a change is a reason to stop.
     pub fn pool(&self) -> MutexGuard<'_, Pool> {
         self.pool.lock().expect("the pool is not poisoned")
+    }
+
+    /// Never taken while holding the pool.
+    pub fn listed(&self) -> MutexGuard<'_, web::KeptList> {
+        self.listed.lock().expect("the list is not poisoned")
     }
 }
 
@@ -80,6 +86,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("opening {}", cli.database.display()))?;
     let app = App {
         pool: Arc::new(Mutex::new(Pool::new(store, now())?)),
+        listed: Arc::default(),
         url: cli.url.trim_end_matches('/').into(),
     };
 

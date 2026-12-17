@@ -1,7 +1,7 @@
 //! What the pages ask for. A browser is signed in by a cookie, which it
 //! gets by creating a potluck, joining one, or from a member's code.
 
-use std::convert::Infallible;
+use std::{collections::BTreeSet, convert::Infallible, future::ready};
 
 use anyhow::Context;
 use axum::{
@@ -14,16 +14,16 @@ use axum::{
     },
     routing::{get, post},
 };
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream};
 use potluck_protocol::{EndpointId, Listing, Offer};
 use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
-use tokio_stream::wrappers::WatchStream;
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     App, now,
-    pool::{Joiner, Listed, Pool},
-    store::{Made, MemberId, Membership, Potluck, Role},
+    pool::{Change, Joiner, Listed, Pool},
+    store::{Made, MemberId, Membership, Potluck, PotluckId, Role, Time},
 };
 
 const COOKIE: &str = "potluck";
@@ -36,6 +36,9 @@ const BOARD_DAYS: i64 = 7;
 
 /// How many builds a page shows, the ones under way included.
 const JOBS_SHOWN: u32 = 60;
+
+/// How many seconds the public list is good for.
+const LISTED_LASTS: Time = 20;
 
 /// How many potlucks the public list shows.
 const LISTED_SHOWN: usize = 10;
@@ -582,10 +585,24 @@ async fn rotate(
     Ok(Json(()))
 }
 
-/// For anybody, signed in or not.
+/// The public list, as it was made for a visitor a moment ago.
+#[derive(Default)]
+pub struct KeptList(Option<(Time, Vec<Listed>)>);
+
+/// For anybody, signed in or not. Every visitor of the front page asks,
+/// and the answer goes through all that is listed.
 async fn listed(State(app): State<App>) -> Reply<Json<Vec<Listed>>> {
-    let mut listed = app.pool().listed(now())?;
+    let now = now();
+    let mut kept = app.listed();
+    if let Some((made, listed)) = &kept.0
+        && now - made < LISTED_LASTS
+    {
+        return Ok(Json(listed.clone()));
+    }
+
+    let mut listed = app.pool().listed(now)?;
     listed.truncate(LISTED_SHOWN);
+    kept.0 = Some((now, listed.clone()));
     Ok(Json(listed))
 }
 
@@ -603,6 +620,9 @@ async fn listing(
     let pool = app.pool();
     let potluck = as_admin(&pool, &slug, &visitor)?;
     pool.set_listing(potluck.id, body.listing)?;
+    drop(pool);
+    // Whoever wants off the list is off at once.
+    *app.listed() = KeptList::default();
     Ok(Json(()))
 }
 
@@ -669,10 +689,33 @@ async fn events(
     State(app): State<App>,
     visitor: Visitor,
 ) -> Reply<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    visitor.member()?;
-    let changes = WatchStream::new(app.pool().changes());
-    let events = changes.map(|count| Ok(Event::default().data(count.to_string())));
+    let member = visitor.member()?;
+    let changes = BroadcastStream::new(app.pool().changes());
+    let mut potlucks = potlucks_of(&app, member)?;
+
+    let mut concerns = move |change: Change| {
+        if change.member == Some(member) {
+            // The member may have joined another potluck, or left one.
+            potlucks = potlucks_of(&app, member).unwrap_or_default();
+            return true;
+        }
+        change.potlucks.iter().any(|one| potlucks.contains(one))
+    };
+    let news = || Ok(Event::default().data("changed"));
+    let later = changes.filter_map(move |change| {
+        // Whoever is too far behind has missed something.
+        let told = change.map_or(true, &mut concerns);
+        ready(told.then(news))
+    });
+
+    // A page that connects again may have missed something, too.
+    let events = stream::once(ready(news())).chain(later);
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+fn potlucks_of(app: &App, member: MemberId) -> anyhow::Result<BTreeSet<PotluckId>> {
+    let potlucks = app.pool().store.potlucks(member)?;
+    Ok(potlucks.iter().map(|potluck| potluck.id).collect())
 }
 
 /// What people call a derivation: its file name, without the hash.

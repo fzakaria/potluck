@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS memberships (
     PRIMARY KEY (potluck, member)
 );
 
+CREATE INDEX IF NOT EXISTS memberships_by_member ON memberships (member);
+
 -- Machines an admin sent away, though their owner is still welcome.
 CREATE TABLE IF NOT EXISTS barred (
     potluck INTEGER NOT NULL REFERENCES potlucks,
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS builds (
     cpu_seconds REAL,
     outcome     TEXT
 );
+CREATE INDEX IF NOT EXISTS machines_by_member ON machines (member);
 CREATE INDEX IF NOT EXISTS builds_by_derivation ON builds (derivation);
 CREATE INDEX IF NOT EXISTS builds_by_potluck ON builds (potluck, id);
 CREATE INDEX IF NOT EXISTS builds_under_way ON builds (potluck) WHERE ended IS NULL;
@@ -182,6 +185,9 @@ pub enum Entry {
     Standby(f64),
 }
 
+/// How many prepared statements to keep. There are fewer.
+const STATEMENTS: usize = 64;
+
 const JOB_COLUMNS: &str = "id, potluck, client, worker, worker_name, owner, speed, derivation, \
      inputs, system, placed, started, ended, cpu_seconds, outcome";
 
@@ -197,7 +203,11 @@ impl Store {
 
     fn prepare(db: Connection) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "wal")?;
+        // A power cut may take the last moments along, but breaks nothing.
+        // Waiting for the disk at every change would hold up everybody.
+        db.pragma_update(None, "synchronous", "normal")?;
         db.pragma_update(None, "foreign_keys", true)?;
+        db.set_prepared_statement_cache_capacity(STATEMENTS);
         db.execute_batch(SCHEMA)?;
         // A potluck from before the list stays off it.
         if !db.column_exists(None, "potlucks", "listed")? {
@@ -206,10 +216,31 @@ impl Store {
         Ok(Self { db })
     }
 
+    fn run(&self, query: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        self.db.prepare_cached(query)?.execute(values)
+    }
+
+    fn one<T>(
+        &self,
+        query: &str,
+        values: impl rusqlite::Params,
+        read: impl FnOnce(&Row) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.db.prepare_cached(query)?.query_row(values, read)
+    }
+
+    /// Write everything that `act` writes at once, which is far quicker
+    /// than one after the other. If it fails, nothing is written.
+    pub fn together(&self, act: impl FnOnce() -> Result<()>) -> Result<()> {
+        let transaction = self.db.unchecked_transaction()?;
+        act()?;
+        Ok(transaction.commit()?)
+    }
+
     // Members, their machines and their browsers.
 
     pub fn add_member(&self, name: &str, now: Time) -> Result<MemberId> {
-        self.db.execute(
+        self.run(
             "INSERT INTO members (name, created) VALUES (?1, ?2)",
             params![name, now],
         )?;
@@ -217,11 +248,11 @@ impl Store {
     }
 
     pub fn member_name(&self, member: MemberId) -> Result<String> {
-        Ok(self
-            .db
-            .query_row("SELECT name FROM members WHERE id = ?1", [member], |row| {
+        Ok(
+            self.one("SELECT name FROM members WHERE id = ?1", [member], |row| {
                 row.get(0)
-            })?)
+            })?,
+        )
     }
 
     pub fn add_machine(
@@ -231,7 +262,7 @@ impl Store {
         name: &str,
         now: Time,
     ) -> Result<()> {
-        self.db.execute(
+        self.run(
             "INSERT INTO machines (key, member, name, added, seen) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![key.to_string(), member, name, now],
         )?;
@@ -240,8 +271,7 @@ impl Store {
 
     pub fn machine(&self, key: EndpointId) -> Result<Option<Machine>> {
         Ok(self
-            .db
-            .query_row(
+            .one(
                 "SELECT key, member, name, paused, seen FROM machines WHERE key = ?1",
                 [key.to_string()],
                 machine,
@@ -250,7 +280,7 @@ impl Store {
     }
 
     pub fn machines(&self, member: MemberId) -> Result<Vec<Machine>> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT key, member, name, paused, seen FROM machines WHERE member = ?1 ORDER BY added",
         )?;
         let rows = query.query_map([member], machine)?;
@@ -259,7 +289,7 @@ impl Store {
 
     /// A machine said hello, by the name it has today.
     pub fn saw_machine(&self, key: EndpointId, name: &str, now: Time) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE machines SET name = ?2, seen = ?3 WHERE key = ?1",
             params![key.to_string(), name, now],
         )?;
@@ -267,7 +297,7 @@ impl Store {
     }
 
     pub fn pause_machine(&self, key: EndpointId, paused: bool) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE machines SET paused = ?2 WHERE key = ?1",
             params![key.to_string(), paused],
         )?;
@@ -282,7 +312,7 @@ impl Store {
 
     /// The token is as good as a password, so the file has its hash.
     pub fn add_session(&self, token: &str, member: MemberId) -> Result<()> {
-        self.db.execute(
+        self.run(
             "INSERT INTO sessions (token, member) VALUES (?1, ?2)",
             params![hash(token), member],
         )?;
@@ -291,8 +321,7 @@ impl Store {
 
     pub fn session(&self, token: &str) -> Result<Option<MemberId>> {
         Ok(self
-            .db
-            .query_row(
+            .one(
                 "SELECT member FROM sessions WHERE token = ?1",
                 [hash(token)],
                 |row| row.get(0),
@@ -310,7 +339,7 @@ impl Store {
         listing: Listing,
         now: Time,
     ) -> Result<PotluckId> {
-        self.db.execute(
+        self.run(
             "INSERT INTO potlucks (slug, name, invite, created, listed)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![slug, name, invite, now, listing == Listing::Listed],
@@ -329,12 +358,12 @@ impl Store {
     fn one_potluck(&self, condition: &str, value: &str) -> Result<Option<Potluck>> {
         let query =
             format!("SELECT id, slug, name, invite, listed FROM potlucks WHERE {condition}");
-        Ok(self.db.query_row(&query, [value], potluck).optional()?)
+        Ok(self.one(&query, [value], potluck).optional()?)
     }
 
     /// The member's potlucks, in the order they were joined.
     pub fn potlucks(&self, member: MemberId) -> Result<Vec<Potluck>> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT id, slug, name, invite, listed FROM potlucks
              JOIN memberships ON potluck = id WHERE member = ?1 ORDER BY joined, id",
         )?;
@@ -345,13 +374,13 @@ impl Store {
     pub fn listed_potlucks(&self) -> Result<Vec<Potluck>> {
         let mut query = self
             .db
-            .prepare("SELECT id, slug, name, invite, listed FROM potlucks WHERE listed")?;
+            .prepare_cached("SELECT id, slug, name, invite, listed FROM potlucks WHERE listed")?;
         let rows = query.query_map([], potluck)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn set_listing(&self, potluck: PotluckId, listing: Listing) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE potlucks SET listed = ?2 WHERE id = ?1",
             params![potluck, listing == Listing::Listed],
         )?;
@@ -359,7 +388,7 @@ impl Store {
     }
 
     pub fn set_invite(&self, potluck: PotluckId, invite: &str) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE potlucks SET invite = ?2 WHERE id = ?1",
             params![potluck, invite],
         )?;
@@ -374,7 +403,7 @@ impl Store {
         role: Role,
         now: Time,
     ) -> Result<()> {
-        self.db.execute(
+        self.run(
             "INSERT OR IGNORE INTO memberships (potluck, member, admin, joined, credit_at)
              VALUES (?1, ?2, ?3, ?4, ?4)",
             params![potluck, member, role == Role::Admin, now],
@@ -383,7 +412,7 @@ impl Store {
     }
 
     pub fn set_role(&self, potluck: PotluckId, member: MemberId, role: Role) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE memberships SET admin = ?3 WHERE potluck = ?1 AND member = ?2",
             params![potluck, member, role == Role::Admin],
         )?;
@@ -391,7 +420,7 @@ impl Store {
     }
 
     pub fn remove_membership(&self, potluck: PotluckId, member: MemberId) -> Result<()> {
-        self.db.execute(
+        self.run(
             "DELETE FROM memberships WHERE potluck = ?1 AND member = ?2",
             params![potluck, member],
         )?;
@@ -399,7 +428,7 @@ impl Store {
     }
 
     pub fn memberships(&self, potluck: PotluckId, now: Time) -> Result<Vec<Membership>> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT member, name, admin, credit, credit_at FROM memberships
              JOIN members ON id = member WHERE potluck = ?1 ORDER BY joined, member",
         )?;
@@ -425,8 +454,26 @@ impl Store {
         Ok(all.into_iter().find(|one| one.member == member))
     }
 
+    /// Everybody whose builds and machines can matter to a member's: the
+    /// people of the member's potlucks, of those people's other potlucks,
+    /// and so on.
+    pub fn neighbours(&self, member: MemberId) -> Result<Vec<MemberId>> {
+        let mut query = self.db.prepare_cached(
+            "WITH RECURSIVE near (member) AS (
+                 VALUES (?1)
+                 UNION
+                 SELECT theirs.member FROM near
+                 JOIN memberships AS ours ON ours.member = near.member
+                 JOIN memberships AS theirs ON theirs.potluck = ours.potluck
+             )
+             SELECT member FROM near ORDER BY member",
+        )?;
+        let rows = query.query_map([member], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn bar_machine(&self, potluck: PotluckId, key: EndpointId) -> Result<()> {
-        self.db.execute(
+        self.run(
             "INSERT OR IGNORE INTO barred (potluck, key) VALUES (?1, ?2)",
             params![potluck, key.to_string()],
         )?;
@@ -436,7 +483,7 @@ impl Store {
     /// The potlucks a machine works for: its owner's, less the ones that
     /// sent the machine away.
     pub fn potlucks_of_machine(&self, machine: &Machine) -> Result<Vec<PotluckId>> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT potluck FROM memberships AS m WHERE member = ?1 AND NOT EXISTS
              (SELECT 1 FROM barred AS b WHERE b.potluck = m.potluck AND key = ?2)
              ORDER BY joined, potluck",
@@ -459,7 +506,7 @@ impl Store {
         build: &Build,
         now: Time,
     ) -> Result<JobId> {
-        self.db.execute(
+        self.run(
             "INSERT INTO builds (potluck, client, worker, worker_name, owner, speed, derivation,
                                  inputs, system, placed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -481,11 +528,11 @@ impl Store {
 
     pub fn job(&self, id: JobId) -> Result<Option<Job>> {
         let query = format!("SELECT {JOB_COLUMNS} FROM builds WHERE id = ?1");
-        Ok(self.db.query_row(&query, [id as i64], job).optional()?)
+        Ok(self.one(&query, [id as i64], job).optional()?)
     }
 
     pub fn start_job(&self, id: JobId, now: Time) -> Result<()> {
-        self.db.execute(
+        self.run(
             "UPDATE builds SET started = ?2 WHERE id = ?1 AND started IS NULL",
             params![id as i64, now],
         )?;
@@ -495,14 +542,14 @@ impl Store {
     /// Jobs that were under way when the coordinator stopped.
     pub fn unfinished_jobs(&self) -> Result<Vec<Job>> {
         let query = format!("SELECT {JOB_COLUMNS} FROM builds WHERE ended IS NULL");
-        let mut query = self.db.prepare(&query)?;
+        let mut query = self.db.prepare_cached(&query)?;
         let rows = query.query_map([], job)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// True if this was the end of the job, and not a second report.
     pub fn end_job(&self, id: JobId, cpu_seconds: Option<f64>, now: Time) -> Result<bool> {
-        let changed = self.db.execute(
+        let changed = self.run(
             "UPDATE builds SET ended = ?2, cpu_seconds = ?3 WHERE id = ?1 AND ended IS NULL",
             params![id as i64, now, cpu_seconds],
         )?;
@@ -514,7 +561,7 @@ impl Store {
             Outcome::Built => "built",
             Outcome::Failed => "failed",
         };
-        self.db.execute(
+        self.run(
             "UPDATE builds SET outcome = ?3 WHERE id = ?1 AND client = ?2",
             params![id as i64, client, outcome],
         )?;
@@ -528,14 +575,14 @@ impl Store {
              (SELECT id FROM builds WHERE potluck = ?1 ORDER BY id DESC LIMIT ?2))
              ORDER BY id DESC"
         );
-        let mut query = self.db.prepare(&query)?;
+        let mut query = self.db.prepare_cached(&query)?;
         let rows = query.query_map(params![potluck, limit], job)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// What a machine has built for a potluck since it joined.
     pub fn made(&self, worker: EndpointId, potluck: PotluckId) -> Result<Made> {
-        Ok(self.db.query_row(
+        Ok(self.one(
             "SELECT count(*), total(cpu_seconds * speed) FROM builds
              WHERE potluck = ?1 AND worker = ?2 AND outcome = 'built'",
             params![potluck, worker.to_string()],
@@ -545,7 +592,7 @@ impl Store {
 
     /// What a potluck's machines have built since a moment.
     pub fn made_since(&self, potluck: PotluckId, since: Time) -> Result<Made> {
-        Ok(self.db.query_row(
+        Ok(self.one(
             "SELECT count(*), total(cpu_seconds * speed) FROM builds
              WHERE potluck = ?1 AND ended > ?2 AND outcome = 'built'",
             params![potluck, since],
@@ -555,7 +602,7 @@ impl Store {
 
     /// The machines that have built a derivation.
     pub fn built_by(&self, derivation: &str) -> Result<Vec<EndpointId>> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT DISTINCT worker FROM builds WHERE derivation = ?1 AND outcome = 'built'",
         )?;
         let rows = query.query_map([derivation], |row| row.get::<_, String>(0))?;
@@ -604,12 +651,12 @@ impl Store {
             ),
         };
 
-        self.db.execute(
+        self.run(
             "UPDATE memberships SET credit = ?3, credit_at = ?4
              WHERE potluck = ?1 AND member = ?2",
             params![potluck, member, membership.credit + change, now],
         )?;
-        self.db.execute(
+        self.run(
             "INSERT INTO tallies (potluck, member, day, brought, eaten, standby)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT DO UPDATE SET brought = brought + excluded.brought,
@@ -635,7 +682,7 @@ impl Store {
         days: i64,
         now: Time,
     ) -> Result<Tally> {
-        Ok(self.db.query_row(
+        Ok(self.one(
             "SELECT total(brought), total(eaten), total(standby) FROM tallies
              WHERE potluck = ?1 AND member = ?2 AND day > ?3",
             params![potluck, member, now / DAY - days],
