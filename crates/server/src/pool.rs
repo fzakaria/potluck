@@ -106,13 +106,15 @@ pub struct Totals {
 /// How far back `Listed::week` goes.
 const LISTED_DAYS: i64 = 7;
 
-/// A job that holds a slot.
+/// A job that is not over, as far as the worker has said.
 pub struct Running {
     pub worker: EndpointId,
     placed: Time,
     started: bool,
     /// Since when the worker has been away.
     missing: Option<Time>,
+    /// The client has its result, and the worker is only cleaning up.
+    delivered: bool,
 }
 
 /// A build that somebody's Nix keeps asking for.
@@ -148,6 +150,7 @@ impl Pool {
                     placed: job.placed,
                     started: job.started.is_some(),
                     missing: Some(now),
+                    delivered: false,
                 },
             );
         }
@@ -434,10 +437,23 @@ impl Pool {
         self.end(id, None, now)
     }
 
+    /// The client has its result. What needs that build is asked for at
+    /// once, often before the worker reports the end. If there were no slot
+    /// then, Nix would wait five seconds before it asks again.
+    fn deliver(&mut self, id: JobId, client: MemberId) -> Result<()> {
+        let Some(running) = self.running.get_mut(&id) else {
+            return Ok(());
+        };
+        if self.store.job(id)?.is_some_and(|job| job.client == client) {
+            running.delivered = true;
+        }
+        Ok(())
+    }
+
     /// How many builds each machine has.
     fn taken_slots(&self) -> HashMap<EndpointId, u32> {
         let mut taken = HashMap::new();
-        for running in self.running.values() {
+        for running in self.running.values().filter(|one| !one.delivered) {
             *taken.entry(running.worker).or_default() += 1;
         }
         taken
@@ -527,6 +543,7 @@ impl Pool {
             Question::Place(build) => self.place(key, member, build, now),
             Question::Outcome { job, outcome } => {
                 self.store.set_outcome(job, member, outcome)?;
+                self.deliver(job, member)?;
                 self.change_for(member)?;
                 Ok(Answer::Done)
             }
@@ -883,6 +900,7 @@ impl Pool {
                 placed: now,
                 started: false,
                 missing: None,
+                delivered: false,
             },
         );
         self.send(worker, ToMachine::Expect { job, client });
@@ -1471,5 +1489,29 @@ mod tests {
         let days = club.pool.store.days(potluck, 1, 2).unwrap();
         let worth = credit::build(3.0, offer(2, &[]).speed);
         assert_eq!((days[0].builds, days[0].cost), (1, worth));
+    }
+
+    // The client has its result a moment before the worker reports the
+    // end, and asks for the next build at once. The slot is free by then.
+    // Nobody but the client can say so.
+    #[test]
+    fn a_result_frees_the_slot() {
+        let mut club = Club::new();
+        club.pool.offer(key(ADA), offer(1, &[]), 0).unwrap();
+        let job = club.placed(BEN, "flour", 0).job;
+        club.pool.started(key(ADA), job, 0).unwrap();
+        let outcome = || Question::Outcome {
+            job,
+            outcome: Outcome::Built,
+        };
+
+        club.pool.ask(key(ADA), "ada's desktop", outcome(), 1);
+        assert!(matches!(club.place(BEN, "dough", 1), Answer::Busy));
+        club.pool.ask(key(BEN), "ben's laptop", outcome(), 1);
+        club.placed(BEN, "dough", 1);
+
+        // The worker's report still pays for the build.
+        club.pool.ended(key(ADA), job, 10.0, 2).unwrap();
+        assert!(club.credit(ADA, 2) > 0.0);
     }
 }
